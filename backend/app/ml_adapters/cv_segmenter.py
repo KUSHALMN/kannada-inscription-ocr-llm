@@ -4,6 +4,7 @@ Performs real morphological line detection and relief enhancement on weathered s
 """
 
 import os
+import logging
 import cv2
 import numpy as np
 from PIL import Image
@@ -12,6 +13,8 @@ from scipy.signal import find_peaks
 
 from backend.app.schemas import BoundingBox
 from backend.app.ml_adapters.interfaces import Preprocessor, Segmenter, LineBox, GlyphBox
+
+logger = logging.getLogger(__name__)
 
 
 class CVStonePreprocessor(Preprocessor):
@@ -38,7 +41,8 @@ class CVStonePreprocessor(Preprocessor):
 
         # Bilateral filter to smooth stone granitic texture while preserving chiseled edges
         gray = cv2.cvtColor(corrected_bgr, cv2.COLOR_BGR2GRAY)
-        smooth = cv2.bilateralFilter(gray, 9, 75, 75)
+        normalized_gray = self.normalize_illumination(gray)
+        smooth = cv2.bilateralFilter(normalized_gray, 9, 75, 75)
 
         # CLAHE (Contrast Limited Adaptive Histogram Equalization)
         clahe = cv2.createCLAHE(clipLimit=3.5, tileGridSize=(8, 8))
@@ -53,21 +57,44 @@ class CVStonePreprocessor(Preprocessor):
         return (enhanced_rgb.astype(np.float32) / 255.0)
 
     @staticmethod
+    def normalize_illumination(gray: np.ndarray, sigma_ratio: float = 0.06) -> np.ndarray:
+        """
+        Removes uneven temple lighting, harsh oblique shadows, and moss staining
+        via low-frequency background division (homomorphic-style flat-field correction).
+        Preserves high-frequency chiseled glyph strokes while flattening stone illumination.
+        """
+        if gray is None or gray.size == 0:
+            return gray
+        h, w = gray.shape[:2]
+        if min(h, w) < 24:
+            return gray
+
+        sigma = max(12.0, min(64.0, float(min(h, w)) * sigma_ratio))
+        background = cv2.GaussianBlur(gray.astype(np.float32), (0, 0), sigmaX=sigma, sigmaY=sigma)
+        # Prevent division amplification in deep dark borders
+        background = np.maximum(background, 20.0)
+        target_mean = float(np.clip(np.median(gray), 110.0, 165.0))
+        normalized = (gray.astype(np.float32) / background) * target_mean
+        return np.clip(normalized, 0, 255).astype(np.uint8)
+
+    @staticmethod
     def cylindrical_dewarp(
         bgr_image: np.ndarray,
         cylinder_radius_ratio: float = 1.05,
     ) -> Tuple[np.ndarray, bool]:
         """
         Unrolls 3D cylindrical pillar / column curvature onto a planar coordinate grid.
-        Applies inverse cylindrical projection with Lanczos-4 interpolation:
-        x' = x0 + R * arcsin((x - x0) / R)
-        y' = y0 + (y - y0) / cos(arcsin((x - x0) / R))
+        Applies exact inverse cylindrical projection with Lanczos-4 interpolation:
+        For destination unrolled coordinate (u, v):
+          phi = (u - x0) / R
+          src_x = x0 + R * sin(phi)
+          src_y = y0 + (v - y0) * cos(phi)
         """
         h, w = bgr_image.shape[:2]
         if w < 20 or h < 20:
             return bgr_image, False
 
-        R = float(w) * cylinder_radius_ratio
+        R = max(float(w) * cylinder_radius_ratio, float(w) * 0.55)
         x0 = float(w) / 2.0
         y0 = float(h) / 2.0
 
@@ -75,16 +102,16 @@ class CVStonePreprocessor(Preprocessor):
         v = np.arange(h, dtype=np.float32)
         u_grid, v_grid = np.meshgrid(u, v)
 
-        norm_x = (u_grid - x0) / R
-        valid_mask = np.abs(norm_x) < 0.96
+        phi = (u_grid - x0) / R
+        max_phi = float(np.pi * 0.46)
+        valid_mask = np.abs(phi) < max_phi
+        clamped_phi = np.clip(phi, -max_phi, max_phi)
 
-        theta = np.zeros_like(norm_x)
-        theta[valid_mask] = np.arcsin(norm_x[valid_mask])
-        cos_theta = np.ones_like(norm_x)
-        cos_theta[valid_mask] = np.cos(theta[valid_mask])
+        sin_phi = np.sin(clamped_phi)
+        cos_phi = np.maximum(np.cos(clamped_phi), 0.25)
 
-        map_x = np.where(valid_mask, x0 + R * np.sin(norm_x), u_grid).astype(np.float32)
-        map_y = np.where(valid_mask, y0 + (v_grid - y0) / np.maximum(cos_theta, 0.2), v_grid).astype(np.float32)
+        map_x = np.where(valid_mask, x0 + R * sin_phi, u_grid).astype(np.float32)
+        map_y = np.where(valid_mask, y0 + (v_grid - y0) * cos_phi, v_grid).astype(np.float32)
 
         dewarped = cv2.remap(
             bgr_image,
