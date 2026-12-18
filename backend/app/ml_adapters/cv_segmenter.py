@@ -356,47 +356,80 @@ class CVStoneSegmenter(Segmenter):
 
         h, w = gray.shape[:2]
 
-        # Edge detection
-        edges = cv2.Canny(gray, 50, 150)
-        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 1))
+        # Edge detection with automatic median-based Canny thresholds (adapts to worn vs sharp carvings)
+        med = float(np.median(gray))
+        lower_t = int(max(20, 0.55 * med))
+        upper_t = int(min(220, max(lower_t + 40, 1.35 * med)))
+        edges = cv2.Canny(gray, lower_t, upper_t)
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (max(9, int(w * 0.02)), 1))
         dilated = cv2.dilate(edges, kernel, iterations=2)
 
         # Horizontal projection
         proj = np.sum(dilated, axis=1).astype(float)
         window = max(5, int(h * 0.02) | 1)
         smooth_proj = np.convolve(proj, np.ones(window) / window, mode="same")
+        proj_mean = float(np.mean(smooth_proj))
+        proj_std = float(np.std(smooth_proj))
 
         min_dist = max(15, int(h * 0.08))
-        prominence = max(1.0, float(np.std(smooth_proj) * 0.35))
-        peaks, _ = find_peaks(smooth_proj, distance=min_dist, prominence=prominence)
+        prominence = max(1.0, proj_std * 0.35)
+        peaks, props = find_peaks(smooth_proj, distance=min_dist, prominence=prominence)
 
         # Fallback if stone has very faint or zero detected peaks
+        used_fallback = False
         if len(peaks) < 2:
+            used_fallback = True
             num_lines = 4
             step = h / (num_lines + 1)
             peaks = np.array([int(step * (i + 1)) for i in range(num_lines)])
+            prominences = np.full(len(peaks), 0.0)
+        else:
+            prominences = props.get("prominences", np.full(len(peaks), proj_std))
 
         line_boxes: List[LineBox] = []
         half_h = max(12, int(h * (0.45 / max(len(peaks), 1))))
 
         for i, peak_y in enumerate(peaks):
-            y1 = max(0, peak_y - half_h)
-            y2 = min(h, peak_y + half_h)
+            y1 = max(0, int(peak_y) - half_h)
+            y2 = min(h, int(peak_y) + half_h)
             actual_line_h = y2 - y1
+            if actual_line_h <= 0:
+                continue
 
-            # Left/Right text boundaries
-            norm_x = 4.0
-            norm_w = 92.0
+            # Compute actual horizontal ink margins from the edge strip instead of hardcoded 4% / 92%
+            edge_strip = dilated[y1:y2, :]
+            col_energy = np.sum(edge_strip > 0, axis=0).astype(float)
+            col_thresh = max(1.0, float(np.max(col_energy)) * 0.12)
+            active_cols = np.where(col_energy >= col_thresh)[0]
+            if active_cols.size >= 8:
+                pad_x = max(2, int(w * 0.015))
+                x1 = max(0, int(active_cols[0]) - pad_x)
+                x2 = min(w, int(active_cols[-1]) + pad_x)
+                if (x2 - x1) < int(w * 0.25):
+                    x1, x2 = int(w * 0.04), int(w * 0.96)
+            else:
+                x1, x2 = int(w * 0.04), int(w * 0.96)
+
+            norm_x = round((x1 / w) * 100.0, 2)
+            norm_w = round(((x2 - x1) / w) * 100.0, 2)
             norm_y = round((y1 / h) * 100.0, 2)
             norm_h = round((actual_line_h / h) * 100.0, 2)
 
-            # Extract line strip to locate individual glyph bursts
-            line_strip = gray[y1:y2, int(w * 0.04):int(w * 0.96)]
+            # Calibrated line confidence from peak prominence SNR
+            if used_fallback:
+                line_conf = 0.72
+            else:
+                snr = float(prominences[i]) / max(proj_mean + proj_std, 1.0)
+                line_conf = round(float(np.clip(0.76 + 0.22 * np.tanh(snr * 1.4), 0.76, 0.988)), 4)
+
+            # Extract line strip to locate individual glyph boxes via connected components + valley split fallback
+            line_strip = gray[y1:y2, x1:x2]
+            strip_w = x2 - x1
             glyph_boxes: List[GlyphBox] = []
 
-            if line_strip.size > 0:
+            if line_strip.size > 0 and strip_w > 12:
                 # Polarity-adaptive thresholding (handles both squeezes and natural relief carvings)
-                mean_val = np.mean(line_strip)
+                mean_val = float(np.mean(line_strip))
                 if mean_val > 127:
                     # Light background, dark carved strokes
                     _, bin_strip = cv2.threshold(line_strip, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
@@ -404,26 +437,73 @@ class CVStoneSegmenter(Segmenter):
                     # Dark background rubbing, light chiseled characters
                     _, bin_strip = cv2.threshold(line_strip, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
 
-                v_proj = np.sum(bin_strip > 0, axis=0).astype(float)
-                v_window = max(3, int(line_strip.shape[1] * 0.01) | 1)
-                v_smooth = np.convolve(v_proj, np.ones(v_window) / v_window, mode="same")
-                v_peaks, _ = find_peaks(v_smooth, distance=max(10, int(line_strip.shape[1] * 0.04)))
+                # Connected-component glyph box extraction with horizontal merging for matras/ottaksharas
+                num_labels, _, stats, _ = cv2.connectedComponentsWithStats(bin_strip, connectivity=8)
+                raw_spans: List[Tuple[int, int, int, int, int]] = []
+                min_area = max(10, int(actual_line_h * 0.45))
+                max_glyph_w = max(24, int(actual_line_h * 1.9))
+                for lbl in range(1, num_labels):
+                    cx = int(stats[lbl, cv2.CC_STAT_LEFT])
+                    cy = int(stats[lbl, cv2.CC_STAT_TOP])
+                    cw = int(stats[lbl, cv2.CC_STAT_WIDTH])
+                    ch = int(stats[lbl, cv2.CC_STAT_HEIGHT])
+                    area = int(stats[lbl, cv2.CC_STAT_AREA])
+                    if area >= min_area and ch >= max(5, int(actual_line_h * 0.18)) and cw >= 3:
+                        raw_spans.append((cx, cy, cx + cw, cy + ch, area))
 
-                for gi, gx in enumerate(v_peaks[:12]):
-                    g_norm_x = round(((int(w * 0.04) + max(0, gx - 10)) / w) * 100.0, 2)
-                    g_norm_w = round((20 / w) * 100.0, 2)
-                    glyph_boxes.append(
-                        GlyphBox(
-                            id=f"g-{i+1}-{gi+1}",
-                            x=g_norm_x,
-                            y=norm_y,
-                            width=g_norm_w,
-                            height=norm_h,
-                            confidence=0.985 - (gi * 0.005),
-                            char="",
-                            line_index=i,
+                # Sort left-to-right and merge overlapping/detached sub-strokes (e.g. vowel signs / conjuncts)
+                raw_spans.sort(key=lambda s: s[0])
+                merged_spans: List[Tuple[int, int, int, int, int]] = []
+                merge_gap = max(2, int(actual_line_h * 0.08))
+                for sx1, sy1, sx2, sy2, area in raw_spans:
+                    if merged_spans and sx1 <= merged_spans[-1][2] + merge_gap and (sx2 - merged_spans[-1][0]) <= max_glyph_w:
+                        px1, py1, px2, py2, parea = merged_spans[-1]
+                        merged_spans[-1] = (px1, min(py1, sy1), max(px2, sx2), max(py2, sy2), parea + area)
+                    else:
+                        merged_spans.append((sx1, sy1, sx2, sy2, area))
+
+                if len(merged_spans) >= 2:
+                    for gi, (gx1, gy1, gx2, gy2, area) in enumerate(merged_spans[:16]):
+                        gw = gx2 - gx1
+                        gh = gy2 - gy1
+                        density = area / float(max(gw * gh, 1))
+                        # Higher confidence for crisp glyphs with natural stroke density (0.12–0.58)
+                        g_conf = round(float(np.clip(0.82 + 0.16 * (1.0 - abs(density - 0.32) / 0.45), 0.72, 0.985)), 4)
+                        glyph_boxes.append(
+                            GlyphBox(
+                                id=f"g-{i+1}-{gi+1}",
+                                x=round(((x1 + gx1) / w) * 100.0, 2),
+                                y=round(((y1 + gy1) / h) * 100.0, 2),
+                                width=round((gw / w) * 100.0, 2),
+                                height=round((gh / h) * 100.0, 2),
+                                confidence=g_conf,
+                                char="",
+                                line_index=i,
+                            )
                         )
-                    )
+                else:
+                    # Fallback to vertical projection peaks for tightly connected chisel bands
+                    v_proj = np.sum(bin_strip > 0, axis=0).astype(float)
+                    v_window = max(3, int(strip_w * 0.01) | 1)
+                    v_smooth = np.convolve(v_proj, np.ones(v_window) / v_window, mode="same")
+                    v_peaks, _ = find_peaks(v_smooth, distance=max(10, int(strip_w * 0.04)))
+                    est_gw = max(12, min(int(actual_line_h * 0.85), int(strip_w / max(len(v_peaks), 4))))
+
+                    for gi, gx in enumerate(v_peaks[:16]):
+                        gx_left = max(0, int(gx) - est_gw // 2)
+                        gx_right = min(strip_w, gx_left + est_gw)
+                        glyph_boxes.append(
+                            GlyphBox(
+                                id=f"g-{i+1}-{gi+1}",
+                                x=round(((x1 + gx_left) / w) * 100.0, 2),
+                                y=norm_y,
+                                width=round(((gx_right - gx_left) / w) * 100.0, 2),
+                                height=norm_h,
+                                confidence=round(max(0.70, line_conf - (gi * 0.004)), 4),
+                                char="",
+                                line_index=i,
+                            )
+                        )
 
             line_boxes.append(
                 LineBox(
@@ -435,7 +515,7 @@ class CVStoneSegmenter(Segmenter):
                         width=norm_w,
                         height=norm_h,
                         label=f"Line {i+1}: Chiseled Epigraph Band",
-                        confidence=0.987,
+                        confidence=line_conf,
                         line_index=i,
                     ),
                     glyphs=glyph_boxes,
@@ -488,7 +568,7 @@ class PanoramicWallStitcher:
         try:
             current_pano = bgr_panels[0]
             orb = cv2.ORB_create(1200)
-            bf = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
+            bf = cv2.BFMatcher(cv2.NORM_HAMMING)
 
             for next_panel in bgr_panels[1:]:
                 kp1, des1 = orb.detectAndCompute(current_pano, None)
@@ -497,7 +577,10 @@ class PanoramicWallStitcher:
                 if des1 is None or des2 is None or len(des1) < 10 or len(des2) < 10:
                     continue
 
-                matches = sorted(bf.match(des1, des2), key=lambda x: x.distance)
+                # Lowe's ratio test for robust geometric feature correspondence
+                raw_matches = bf.knnMatch(des1, des2, k=2)
+                matches = [m for pair in raw_matches if len(pair) == 2 for m, n in [pair] if m.distance < 0.75 * n.distance]
+                matches.sort(key=lambda x: x.distance)
                 if len(matches) < 8:
                     # If match count is too low, horizontally stack with slight blend
                     h1, w1 = current_pano.shape[:2]
@@ -509,11 +592,12 @@ class PanoramicWallStitcher:
                     current_pano = stacked
                     continue
 
-                src_pts = np.float32([kp1[m.queryIdx].pt for m in matches[:60]]).reshape(-1, 1, 2)
-                dst_pts = np.float32([kp2[m.trainIdx].pt for m in matches[:60]]).reshape(-1, 1, 2)
-                H, _ = cv2.findHomography(dst_pts, src_pts, cv2.RANSAC, 4.0)
+                src_pts = np.float32([kp1[m.queryIdx].pt for m in matches[:80]]).reshape(-1, 1, 2)
+                dst_pts = np.float32([kp2[m.trainIdx].pt for m in matches[:80]]).reshape(-1, 1, 2)
+                H, inlier_mask = cv2.findHomography(dst_pts, src_pts, cv2.RANSAC, 4.0)
+                inliers = int(inlier_mask.sum()) if inlier_mask is not None else 0
 
-                if H is not None:
+                if H is not None and inliers >= 6:
                     h1, w1 = current_pano.shape[:2]
                     h2, w2 = next_panel.shape[:2]
                     warped = cv2.warpPerspective(next_panel, H, (w1 + w2, max(h1, h2)))
