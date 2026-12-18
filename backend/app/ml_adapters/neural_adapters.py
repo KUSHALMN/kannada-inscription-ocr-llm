@@ -730,8 +730,20 @@ class NeuralTranslator(Translator):
                 logger.warning("Could not initialize fine-tuned translator from %s: %s", effective_model_dir, e)
                 self.model = None
 
+    @staticmethod
+    def _normalize_query_text(text: str) -> str:
+        """Strips Leiden markup, combining underdots, and excess whitespace before lookup."""
+        import re
+        if not text:
+            return ""
+        cleaned = re.sub(r"[\[\]\(\)\<\>\{\}†\u0323\u200c\u200d]", "", text)
+        cleaned = re.sub(r"[।॥|]+", " ", cleaned)
+        cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+        return cleaned
+
     def translate(self, text: str, script: ScriptClassId, language: SourceLanguageId) -> TranslationResult:
-        cleaned_text = text.strip() if text else ""
+        raw_text = text.strip() if text else ""
+        cleaned_text = self._normalize_query_text(raw_text) or raw_text
 
         def _get_glossary_and_alignments(txt: str):
             g_items = []
@@ -751,7 +763,7 @@ class NeuralTranslator(Translator):
 
         glossary_items, token_alignments = _get_glossary_and_alignments(cleaned_text)
 
-        # 1. Exact match in historical epigraph database
+        # 1. Exact match in historical epigraph database (Leiden-normalized)
         if cleaned_text in self.parallel_lookup:
             matched = self.parallel_lookup[cleaned_text]
             return TranslationResult(
@@ -765,26 +777,36 @@ class NeuralTranslator(Translator):
                 is_mock_data=False,
             )
 
-        # 1.5 Fast Vector Similarity Lookup in Epigraph Memory
+        # 1.5 Fast TF-IDF Vector Similarity Lookup with dynasty-aware reranking
         if getattr(self, "vector_store", None):
             try:
-                vec_matches = self.vector_store.search(cleaned_text, top_k=1, min_similarity=0.82)
+                script_hint = script.value if isinstance(script, ScriptClassId) else str(script or "")
+                vec_matches = self.vector_store.search(
+                    cleaned_text,
+                    top_k=1,
+                    min_similarity=0.80,
+                    dynasty_hint=script_hint,
+                )
                 if vec_matches:
                     v_matched, v_sim = vec_matches[0]
-                    return TranslationResult(
-                        source_language=language,
-                        language_confidence=min(0.995, 0.90 + (v_sim * 0.10)),
-                        modern_kannada=v_matched.get("target_modern", ""),
-                        english_translation=v_matched.get("target_english", ""),
-                        glossary=glossary_items,
-                        token_alignments=token_alignments,
-                        stylistic_notes=f"Retrieved via vector similarity ({v_sim*100:.1f}%) from {v_matched.get('dynasty', '')} ({v_matched.get('era', '')})",
-                        is_mock_data=False,
-                    )
+                    # Guard against partial fragment matches hijacking long multi-line inscriptions
+                    src_len = len(v_matched.get("source_ancient", "").strip())
+                    len_ratio = min(len(cleaned_text), src_len) / float(max(len(cleaned_text), src_len, 1))
+                    if len_ratio >= 0.55:
+                        return TranslationResult(
+                            source_language=language,
+                            language_confidence=round(min(0.992, 0.72 + (v_sim * 0.27)), 4),
+                            modern_kannada=v_matched.get("target_modern", ""),
+                            english_translation=v_matched.get("target_english", ""),
+                            glossary=glossary_items,
+                            token_alignments=token_alignments,
+                            stylistic_notes=f"Retrieved via TF-IDF similarity ({v_sim*100:.1f}%, era-reranked) from {v_matched.get('dynasty', '')} ({v_matched.get('era', '')})",
+                            is_mock_data=False,
+                        )
             except Exception as e:
                 logger.debug("Vector store search error: %s", e)
 
-        # 2. Multi-line or compound sentence matches in cleaned_text
+        # 2. Multi-line or compound sentence matches (Hybrid Retrieval + Morphological for residual spans)
         found_matches = []
         for k, matched in self.parallel_lookup.items():
             if len(k) > 10 and k in cleaned_text:
@@ -810,30 +832,53 @@ class NeuralTranslator(Translator):
 
             if unique_matches:
                 unique_matches.sort(key=lambda x: x[0])
-                kannada_lines = [m[2].get("target_modern", "").strip() for m in unique_matches if m[2].get("target_modern")]
-                english_lines = [m[2].get("target_english", "").strip() for m in unique_matches if m[2].get("target_english")]
+                kannada_parts: List[str] = []
+                english_parts: List[str] = []
+                cursor = 0
+                had_residual = False
+
+                for pos, k, matched in unique_matches:
+                    # Translate any unmatched residual segment strictly before this retrieved clause
+                    if pos > cursor:
+                        residual = cleaned_text[cursor:pos].strip(" ,.;:!?")
+                        if len(residual) >= 4 and self.morpho_translator:
+                            had_residual = True
+                            r_k, r_e, _, _ = self.morpho_translator.translate_sentence(residual)
+                            if r_k:
+                                kannada_parts.append(r_k.strip())
+                            if r_e:
+                                english_parts.append(r_e.strip())
+                    tk = matched.get("target_modern", "").strip()
+                    te = matched.get("target_english", "").strip()
+                    if tk and not any(tk in existing for existing in kannada_parts):
+                        kannada_parts.append(tk)
+                    if te and not any(te in existing for existing in english_parts):
+                        english_parts.append(te)
+                    cursor = pos + len(k)
+
+                # Translate any trailing unmatched residual segment
+                if cursor < len(cleaned_text):
+                    trailing = cleaned_text[cursor:].strip(" ,.;:!?")
+                    if len(trailing) >= 4 and self.morpho_translator:
+                        had_residual = True
+                        t_k, t_e, _, _ = self.morpho_translator.translate_sentence(trailing)
+                        if t_k:
+                            kannada_parts.append(t_k.strip())
+                        if t_e:
+                            english_parts.append(t_e.strip())
+
                 dynasty_name = unique_matches[0][2].get("dynasty", "")
                 era_name = unique_matches[0][2].get("era", "")
-
-                # Deduplicate any identical sentence fragments
-                dedup_k = []
-                for kl in kannada_lines:
-                    if not any(kl in existing for existing in dedup_k):
-                        dedup_k.append(kl)
-
-                dedup_e = []
-                for el in english_lines:
-                    if not any(el in existing for existing in dedup_e):
-                        dedup_e.append(el)
+                note_suffix = " + morphological residual translation" if had_residual else ""
 
                 return TranslationResult(
                     source_language=language,
-                    language_confidence=0.995,
-                    modern_kannada=" ".join(dedup_k),
-                    english_translation=" ".join(dedup_e),
+                    language_confidence=0.96 if had_residual else 0.992,
+                    modern_kannada=" ".join(kannada_parts),
+                    english_translation=" ".join(english_parts),
                     glossary=glossary_items,
                     token_alignments=token_alignments,
-                    stylistic_notes=f"Attested epigraph record from {dynasty_name} ({era_name}) - Historical translation.",
+                    stylistic_notes=f"Attested epigraph record from {dynasty_name} ({era_name}){note_suffix}.",
                     is_mock_data=False,
                 )
 
