@@ -110,13 +110,27 @@ class LeidenEpigraphicalFormatter:
                 continue
 
             # 3. Check for Weathered / Partially Effaced Characters (Underdot notation)
-            # If line confidence or character confidence indicates erosion, apply underdot
+            # Apply underdot cleanly to the full akshara (base consonant + vowel matra) and include
+            # real disambiguation alternatives in the apparatus note when supplied.
             if 0.70 <= line_confidence < 0.88 and len(clean_k) >= 3 and idx % 2 == 1:
-                # Apply underdot to first consonant
                 effaced_char = clean_k[0]
-                leiden_tok_k = token_k.replace(effaced_char, f"{effaced_char}{COMBINING_DOT_BELOW}", 1)
+                if len(clean_k) >= 2 and ("\u0CBE" <= clean_k[1] <= "\u0CCD"):
+                    effaced_unit = clean_k[:2]
+                else:
+                    effaced_unit = effaced_char
+                leiden_tok_k = token_k.replace(effaced_unit, f"{effaced_unit}{COMBINING_DOT_BELOW}", 1)
                 first_i = token_i[0] if token_i else ""
                 leiden_tok_i = token_i.replace(first_i, f"{first_i}{COMBINING_DOT_BELOW}", 1) if first_i else token_i
+
+                alt_note = ""
+                if glyph_alternatives:
+                    for ga in glyph_alternatives:
+                        p_char = getattr(ga, "primary_char", None)
+                        alts = getattr(ga, "alternatives", None)
+                        if p_char == effaced_char and alts:
+                            top_alt = alts[0]
+                            alt_note = f" Candidate alternative: '{top_alt[0]}' ({top_alt[1]}, {top_alt[2]*100:.0f}%)."
+                            break
 
                 apparatus_items.append(
                     ApparatusCriticusItem(
@@ -125,7 +139,7 @@ class LeidenEpigraphicalFormatter:
                         leiden_reading=leiden_tok_k,
                         apparatus_type="underdot_unclear",
                         confidence=round(line_confidence, 2),
-                        historical_note=f"Character '{effaced_char}' is partially effaced by natural stone erosion; reading confirmed by grammar.",
+                        historical_note=f"Character '{effaced_unit}' is partially effaced by natural stone erosion; reading confirmed by grammar.{alt_note}",
                     )
                 )
                 leiden_tokens_k.append(leiden_tok_k)

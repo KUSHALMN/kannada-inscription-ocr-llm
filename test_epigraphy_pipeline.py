@@ -467,6 +467,73 @@ def test_server_side_audio_synthesis():
     print(f"    [+] Audio service stats operational: {stats['cache_hits']} hits, {stats['cached_entries']} cached entries.")
 
 
+def test_pro_identification_and_translation_upgrades():
+    print("[*] 11. Testing Pro Identification & Translation Upgrades (10-Commit Suite)...")
+    import re
+    import cv2
+    from backend.app.ml_adapters.cv_segmenter import CVStonePreprocessor, CVStoneSegmenter
+    from backend.app.ml_adapters.glyph_matcher import HistoricalGlyphPrototypeMatcher
+    from backend.app.ml_adapters.vector_store import EpigraphVectorStore
+    from backend.app.ml_adapters.kannada_iast import kannada_to_iast
+    from backend.app.ml_adapters.morphological_translator import HalegannadaMorphologicalTranslator
+    from backend.app.ml_adapters.leiden_formatter import LeidenEpigraphicalFormatter, COMBINING_DOT_BELOW
+    from backend.app.schemas.epigraphy import GlyphAlternativeReading
+
+    # 1. Shadow illumination normalization & exact cylindrical dewarp
+    grad = np.tile(np.linspace(40, 220, 200, dtype=np.uint8), (120, 1))
+    norm = CVStonePreprocessor.normalize_illumination(grad)
+    assert np.std(norm) < np.std(grad) * 0.5, "Illumination normalization must flatten lighting gradient"
+    dew, ok = CVStonePreprocessor.cylindrical_dewarp(cv2.cvtColor(grad, cv2.COLOR_GRAY2BGR))
+    assert ok and dew.shape == (120, 200, 3)
+
+    # 2. Real text-margin & connected-component glyph segmentation
+    canvas = np.full((300, 500, 3), 220, dtype=np.uint8)
+    for y in (80, 140, 200, 260):
+        cv2.putText(canvas, "ABCDEFGH", (60, y), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (20, 20, 20), 3)
+    seg_lines = CVStoneSegmenter().segment(canvas)
+    assert len(seg_lines) >= 3
+    assert seg_lines[0].bounding_box.x > 6.0 and seg_lines[0].bounding_box.width < 88.0
+
+    # 3. Aspect-preserving canvas + Dual-Frame Chamfer glyph matching (intact + 40% chipped)
+    matcher = HistoricalGlyphPrototypeMatcher()
+    g_img = cv2.imread("public/glyphs/kadamba/2.png")
+    g_char, _, g_conf = matcher.match_glyph(g_img, "kadamba")
+    assert g_char == "ಕ" and g_conf >= 0.85, f"Expected ಕ >= 0.85, got {g_char} ({g_conf})"
+    g_chip = g_img.copy()
+    g_chip[int(g_chip.shape[0] * 0.6):, :] = 255
+    chip_char, _, chip_conf = matcher.match_glyph(g_chip, "kadamba")
+    assert chip_char == "ಕ" and chip_conf >= 0.72, f"Expected chipped ಕ >= 0.72, got {chip_char} ({chip_conf})"
+
+    # 4. TF-IDF vector store with Leiden normalization & phonetic folding
+    vs = EpigraphVectorStore()
+    hits = vs.search("[ನಮಃ] ಶ್ರೀಮತ್ ಕ̣ದಂಬಪನ್ (ಕಾಗುಸ್ಥಭಟ್ಟೋರನ್)", top_k=1, min_similarity=0.65, dynasty_hint="kadamba")
+    assert hits and 0.65 <= hits[0][1] <= 1.0
+
+    # 5. Kannada-to-IAST accuracy & clean analysis_service KINGDOM_PROFILES
+    assert kannada_to_iast("ನಮಃ ಶ್ರೀಮತ್ ಕದಂಬಪನ್") == "namaḥ śrīmat kadaṁbapan"
+    assert kannada_to_iast("ಪೆಱ್ಗೆಡೆ") == "peṟgeḍe"
+    assert kannada_to_iast("ಬಾೞ್ಗೆ") == "bāḻge"
+    src_text = open("backend/app/services/analysis_service.py", encoding="utf-8").read()
+    assert not re.findall(r"[a-zA-Zāīūṛēōṁḥṇṭḍśṣḷṟḻ][\u0C80-\u0CFF]", src_text), "Mixed-script IAST found!"
+
+    # 6. Compound sandhi splitting & real IAST glossary items
+    mt = HalegannadaMorphologicalTranslator()
+    _, _, gl, al = mt.translate_sentence("[ಸ್ವಸ್ತಿ] ಬಾಗಳ್ಚು ವಿಜಯಸದಾ")
+    assert all(not any("\u0c80" <= c <= "\u0cff" for c in g.iast) for g in gl)
+    assert any("Compound Sandhi" in a.grammatical_rule for a in al)
+
+    # 7. Akshara-safe Leiden underdot + real glyph alternative note
+    alt_rec = GlyphAlternativeReading(
+        glyph_index=0, primary_char="ಕ", primary_confidence=0.80, alternatives=[("ರ", "ra", 0.71)]
+    )
+    lk, _, app = LeidenEpigraphicalFormatter.format_line(
+        "ಶ್ರೀಮತ್ ಕಾದು", "śrīmat kādu", line_num=1, line_confidence=0.80, glyph_alternatives=[alt_rec]
+    )
+    assert f"ಕಾ{COMBINING_DOT_BELOW}" in lk, f"Expected underdot after full akshara 'ಕಾ', got '{lk}'"
+    assert any("Candidate alternative: 'ರ'" in a.historical_note for a in app)
+    print(f"    [+] All 7 pro identification & translation assertions verified! (Glyph 'ಕ'={g_conf*100:.1f}%, TF-IDF={hits[0][1]:.3f})")
+
+
 def main():
     print("=" * 80)
     print("  ANCIENT KANNADA EPIGRAPHY AI VALIDATION SUITE")
@@ -478,6 +545,7 @@ def main():
     test_phash_caching()
     test_leiden_epigraphical_formatting()
     test_server_side_audio_synthesis()
+    test_pro_identification_and_translation_upgrades()
     asyncio.run(test_full_analysis_pipeline())
     asyncio.run(test_unhinted_image_classification_and_translation())
     asyncio.run(test_irrelevant_image_fallback())

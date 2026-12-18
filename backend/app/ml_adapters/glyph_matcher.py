@@ -137,14 +137,17 @@ class HistoricalGlyphPrototypeMatcher:
                 char_info = self.CHAR_MAPPING.get(fname, ("ಅ", "a", "Epigraphical Glyph"))
                 img = cv2.imread(p, cv2.IMREAD_GRAYSCALE)
                 if img is not None:
-                    # Binarize and skeletonize prototype onto aspect-preserving centered canvas
+                    # Binarize and skeletonize prototype onto both aspect-preserving centered AND frame-aligned canvases
                     _, bin_proto = cv2.threshold(img, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
                     skel_proto = CVStonePreprocessor.morphological_skeletonize(bin_proto)
                     norm_skel = self._normalize_canvas(skel_proto)
+                    ff_skel = cv2.resize(skel_proto, self.TARGET_SIZE)
 
-                    # Precompute distance transform for Symmetric Chamfer sub-contour matching
+                    # Precompute distance transforms for Symmetric + Frame-Aligned Chamfer matching
                     inv_skel = np.where(norm_skel > 0, 0, 255).astype(np.uint8)
                     dist_map = cv2.distanceTransform(inv_skel, cv2.DIST_L2, 3)
+                    ff_inv = np.where(ff_skel > 0, 0, 255).astype(np.uint8)
+                    ff_dist_map = cv2.distanceTransform(ff_inv, cv2.DIST_L2, 3)
                     zoning = self._zoning_descriptor(norm_skel)
 
                     self.prototypes[era_id].append({
@@ -156,6 +159,7 @@ class HistoricalGlyphPrototypeMatcher:
                         "skeleton": norm_skel,
                         "pts": norm_skel > 0,
                         "dist_map": dist_map,
+                        "ff_dist_map": ff_dist_map,
                         "zoning": zoning,
                     })
 
@@ -206,6 +210,8 @@ class HistoricalGlyphPrototypeMatcher:
             return ("ಅ", "a", 0.75, [("ಅ", "a", 0.75)])
 
         norm_skel = self._normalize_canvas(skel_crop)
+        ff_skel = cv2.resize(skel_crop, self.TARGET_SIZE)
+        ff_pts = ff_skel > 0
         q_pts = norm_skel > 0
         has_query_strokes = bool(np.any(q_pts))
         q_inv = np.where(q_pts, 0, 255).astype(np.uint8)
@@ -219,7 +225,9 @@ class HistoricalGlyphPrototypeMatcher:
             res = cv2.matchTemplate(norm_skel, proto_skel, cv2.TM_CCOEFF_NORMED)
             corr_score = max(0.0, float(res[0][0])) if res is not None else 0.0
 
-            # 2. Symmetric Clamped Chamfer Distance (favors recall on chipped strokes while rejecting stray dots)
+            # 2. Dual-Frame Chamfer Distance:
+            #    - Centered Symmetric Chamfer (best for intact, aspect-diverse glyphs & matras)
+            #    - Frame-Aligned Directed Chamfer (best for chipped/fractured stone fragments that keep line position)
             if has_query_strokes and q_dist_map is not None and "dist_map" in proto:
                 q_to_p = float(np.minimum(proto["dist_map"][q_pts], 12.0).mean())
                 p_pts = proto.get("pts")
@@ -228,7 +236,14 @@ class HistoricalGlyphPrototypeMatcher:
                     sym_dist = (0.62 * q_to_p) + (0.38 * p_to_q)
                 else:
                     sym_dist = q_to_p
-                chamfer_sim = float(np.exp(-sym_dist / 3.6))
+                centered_chamfer = float(np.exp(-sym_dist / 3.6))
+
+                if np.any(ff_pts) and "ff_dist_map" in proto:
+                    ff_dist = float(np.minimum(proto["ff_dist_map"][ff_pts], 12.0).mean())
+                    frame_chamfer = float(np.exp(-ff_dist / 3.2))
+                else:
+                    frame_chamfer = 0.0
+                chamfer_sim = max(centered_chamfer, 0.96 * frame_chamfer)
             else:
                 chamfer_sim = corr_score
 
