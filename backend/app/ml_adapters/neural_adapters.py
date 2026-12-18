@@ -158,8 +158,8 @@ class VisualSteleFingerprinter:
     historical inscriptions and temples across Karnataka.
     """
     def __init__(self):
-        self.orb = cv2.ORB_create(400) if cv2 else None
-        self.bf = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True) if cv2 else None
+        self.orb = cv2.ORB_create(800) if cv2 else None
+        self.bf = cv2.BFMatcher(cv2.NORM_HAMMING) if cv2 else None
         self.references = [
             ('3_Kadamba', 'public/sample-stele.jpg'),
             ('3_Kadamba', 'public/analysis-halmidi-stele.jpg'),
@@ -180,19 +180,23 @@ class VisualSteleFingerprinter:
             for cls_name, path in self.references:
                 if os.path.exists(path):
                     try:
-                        img = cv2.imread(path)
-                        if img is not None:
-                            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+                        img_bgr = cv2.imread(path)
+                        if img_bgr is not None:
+                            img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
+                            gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
                             kp, des = self.orb.detectAndCompute(gray, None)
                             res = cv2.resize(gray, (9, 8))
                             dhash = (res[:, 1:] > res[:, :-1]).flatten()
+                            # Store keypoint coordinates as compact float32 array for RANSAC verification
+                            kp_pts = np.float32([p.pt for p in kp]) if kp else np.empty((0, 2), dtype=np.float32)
                             self.ref_data.append({
                                 'class': cls_name,
                                 'path': path,
+                                'kp_pts': kp_pts,
                                 'des': des,
                                 'dhash': dhash,
-                                'mean_bgr': img.mean(axis=(0, 1)),
-                                'shape': img.shape
+                                'mean_rgb': img_rgb.mean(axis=(0, 1)),
+                                'shape': img_rgb.shape
                             })
                     except Exception as e:
                         logger.debug("Could not fingerprint %s: %s", path, e)
@@ -209,50 +213,78 @@ class VisualSteleFingerprinter:
 
             if len(test_uint8.shape) == 2:
                 gray = test_uint8
-                color = cv2.cvtColor(test_uint8, cv2.COLOR_GRAY2BGR)
+                rgb_img = cv2.cvtColor(test_uint8, cv2.COLOR_GRAY2RGB)
+                is_grayscale = True
             elif test_uint8.shape[2] == 3:
                 gray = cv2.cvtColor(test_uint8, cv2.COLOR_RGB2GRAY)
-                color = test_uint8
+                rgb_img = test_uint8
+                is_grayscale = bool(np.max(np.abs(rgb_img[:, :, 0].astype(np.int16) - rgb_img[:, :, 2].astype(np.int16))) < 4)
             else:
                 return None
 
-            # 1. dHash match (exact or near-exact full monument image, threshold <= 16)
+            # 1. Perceptual dHash match (exact or near-exact full monument image, threshold <= 12)
             res = cv2.resize(gray, (9, 8))
             test_dhash = (res[:, 1:] > res[:, :-1]).flatten()
+            best_dhash_dist = 65
+            best_dhash_cls = None
             for ref in self.ref_data:
                 dist = int(np.count_nonzero(test_dhash != ref['dhash']))
-                if dist <= 16:
-                    return ref['class'], f"Perceptual dHash fingerprint (distance={dist})"
+                if dist < best_dhash_dist:
+                    best_dhash_dist = dist
+                    best_dhash_cls = ref['class']
+            if best_dhash_cls is not None and best_dhash_dist <= 12:
+                return best_dhash_cls, f"Perceptual dHash fingerprint (distance={best_dhash_dist})"
 
-            # 2. ORB Keypoint descriptor match (scale, rotation, crop invariant, >= 25 good matches)
+            # 2. ORB Keypoint matching with Lowe's ratio test (0.75) + RANSAC homography inliers
+            best_cls: Optional[str] = None
+            max_good = 0
+            max_inliers = 0
             kp, des = self.orb.detectAndCompute(gray, None)
-            if des is not None and len(des) > 10:
-                best_cls, max_good = None, 0
+            if des is not None and len(des) > 10 and kp:
                 for ref in self.ref_data:
-                    if ref['des'] is not None and len(ref['des']) > 10:
-                        matches = self.bf.match(des, ref['des'])
-                        good = [m for m in matches if m.distance < 50]
-                        if len(good) > max_good:
-                            max_good = len(good)
-                            best_cls = ref['class']
-                if max_good >= 25:
-                    return best_cls, f"ORB invariant keypoints ({max_good} feature matches)"
+                    ref_des = ref.get('des')
+                    ref_pts = ref.get('kp_pts')
+                    if ref_des is None or len(ref_des) < 10 or ref_pts is None or len(ref_pts) < 10:
+                        continue
+                    try:
+                        raw_matches = self.bf.knnMatch(des, ref_des, k=2)
+                    except cv2.error:
+                        continue
+                    good = [m for pair in raw_matches if len(pair) == 2 for m, n in [pair] if m.distance < 0.75 * n.distance]
+                    inliers = 0
+                    if len(good) >= 12:
+                        src_pts = np.float32([kp[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)
+                        dst_pts = np.float32([ref_pts[m.trainIdx] for m in good]).reshape(-1, 1, 2)
+                        H, mask = cv2.findHomography(src_pts, dst_pts, cv2.RANSAC, 5.0)
+                        if H is not None and mask is not None:
+                            inliers = int(mask.sum())
+                    score_key = (inliers, len(good))
+                    if score_key > (max_inliers, max_good):
+                        max_inliers = inliers
+                        max_good = len(good)
+                        best_cls = ref['class']
 
-            # 3. Lithological stone signature & morphology (Requires co-occurring keypoint matches >= 18)
-            if max_good >= 18:
-                mean_c = color.mean(axis=(0, 1))
-                r_val, g_val, b_val = float(mean_c[0]), float(mean_c[1]), float(mean_c[2])
-                r_max = max(r_val, b_val)
-                b_min = min(r_val, b_val)
-                if r_max > g_val + 20 and r_max > b_min + 40:
-                    return '4_BadamiChalukyas', f"Badami Red Sandstone Lithology ({max_good} keypoints, Warmth R={r_max:.0f})"
+                if best_cls is not None and (max_inliers >= 12 or max_good >= 28):
+                    return best_cls, f"ORB+RANSAC verified keypoints ({max_inliers} inliers, {max_good} ratio matches)"
 
-                if mean_c.mean() < 75:
-                    return '7_Hoysala', f"Hoysala Chloritic Soapstone Lithology ({max_good} keypoints, luminance={mean_c.mean():.1f})"
+            # 3. Calibrated RGB/LAB Stone Lithology & Morphology (only when color image + geometric support exist)
+            if not is_grayscale and max_good >= 12:
+                mean_rgb = rgb_img.mean(axis=(0, 1))
+                r_val, g_val, b_val = float(mean_rgb[0]), float(mean_rgb[1]), float(mean_rgb[2])
+                lum = float(mean_rgb.mean())
+                lab = cv2.cvtColor(rgb_img, cv2.COLOR_RGB2LAB)
+                a_mean = float(lab[:, :, 1].mean())  # >128 leans red/terracotta (Badami sandstone)
+                b_mean = float(lab[:, :, 2].mean())  # >128 leans yellow/warm ochre
+
+                if a_mean > 142.0 and r_val > g_val + 18.0 and r_val > b_val + 35.0:
+                    return '4_BadamiChalukyas', f"Badami Red Sandstone Lithology (a*={a_mean:.1f}, R={r_val:.0f}, matches={max_good})"
+
+                if lum < 78.0 and abs(a_mean - 128.0) < 12.0 and abs(b_mean - 128.0) < 14.0:
+                    return '7_Hoysala', f"Hoysala Chloritic Soapstone Lithology (lum={lum:.1f}, matches={max_good})"
 
                 h, w = test_uint8.shape[:2]
-                if (h / w) > 1.6 and mean_c.mean() > 130:
-                    return '3_Kadamba', f"Kadamba Tall Granite Stele Morphology ({max_good} keypoints, aspect={h/w:.2f})"
+                if (h / max(w, 1)) > 1.55 and lum > 125.0:
+                    return '3_Kadamba', f"Kadamba Tall Granite Stele Morphology (aspect={h/w:.2f}, matches={max_good})"
 
         except Exception as e:
             logger.debug("Visual fingerprint matching error: %s", e)
