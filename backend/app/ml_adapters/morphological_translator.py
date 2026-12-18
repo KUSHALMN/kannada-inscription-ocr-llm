@@ -9,6 +9,7 @@ import re
 from typing import Dict, List, Tuple, Optional
 from backend.app.schemas import SourceLanguageId, ScriptClassId, TranslationResult, ArchaicGlossaryItem
 from backend.app.schemas.epigraphy import WordAlignmentItem
+from backend.app.ml_adapters.kannada_iast import kannada_to_iast
 
 
 class HalegannadaMorphologicalTranslator:
@@ -167,6 +168,61 @@ class HalegannadaMorphologicalTranslator:
         "ಮತ್ತು": ("ಮತ್ತು", "And", "Conjunction"),
         "ಸಮೃದ್ಧಿ": ("ಸಮೃದ್ಧಿ", "Prosperity", "Noun"),
         "ಬೆಳಗಲಿ": ("ಸದಾ ಬೆಳಗಲಿ", "May it shine radiant", "Optative verb"),
+
+        # Extended Epigraphical Corpus Terms (Dates, Guilds, Taxes, Geography & Verbs)
+        "ಶಕವರುಷ": ("ಶಕ ವರ್ಷ", "Saka era year", "Chronological formula"),
+        "ಶಕವರ್ಷ": ("ಶಕ ವರ್ಷ", "Saka era year", "Chronological formula"),
+        "ವರ್ಷ": ("ವರ್ಷ", "Year", "Temporal noun"),
+        "ರಾಜ್ಯಂಗೆಯ್ಯುತ್ತಮಿರೆ": ("ರಾಜ್ಯವಾಳುತ್ತಿದ್ದಾಗ", "While ruling the kingdom", "Continuous royal verb"),
+        "ರಾಜ್ಯಂಗೆಯ್ಯುತ್ತಿರೆ": ("ರಾಜ್ಯವಾಳುತ್ತಿದ್ದಾಗ", "While governing the realm", "Continuous royal verb"),
+        "ಆಳೆ": ("ಆಳುತ್ತಿದ್ದಾಗ", "While reigning", "Temporal participle"),
+        "ಆಳ್ವಿಕೆಯೊಳ್": ("ಆಳ್ವಿಕೆಯಲ್ಲಿ", "During the reign of", "Locative royal noun"),
+        "ಸುಖಸಂಕಥಾ": ("ಸುಖ ಮತ್ತು ಧರ್ಮಚರ್ಚೆ", "Peaceful and joyful deliberation", "Imperial governance compound"),
+        "ವಿನೋದದಿಂ": ("ಸಂತೋಷದಿಂದ / ವೈಭವದಿಂದ", "With righteous delight", "Instrumental noun"),
+        "ಸನ್ನಿಧಿಯೊಳ್": ("ಪವಿತ್ರ ಸನ್ನಿಧಿಯಲ್ಲಿ", "In the sacred presence/sanctum", "Locative temple term"),
+        "ಮಹಾಕ್ಷೇತ್ರಕ್ಕೆ": ("ಪವಿತ್ರ ಮಹಾಕ್ಷೇತ್ರಕ್ಕೆ", "Unto the sacred temple domain", "Dative place noun"),
+        "ಸರ್ವಮಾನ್ಯ": ("ಸಕಲ ತೆರಿಗೆ ಮುಕ್ತ ಭೂಮಿ", "Completely tax-exempt grant", "Revenue tenure term"),
+        "ಸರ್ವಮಾನ್ಯವಾಗಿ": ("ಸಕಲ ತೆರಿಗೆ ಮುಕ್ತವಾಗಿ", "As a completely tax-exempt grant", "Legal adverb"),
+        "ಸರ್ವನಮಸ್ಯ": ("ಎಲ್ಲರಿಗೂ ಪೂಜ್ಯವಾದ ದಾನ", "Revered tax-free endowment", "Grant adjective"),
+        "ಅಮೃತಪಡಿಗೆ": ("ದೇವರ ನಿತ್ಯ ನೈವೇದ್ಯಕ್ಕೆ", "For the daily sacred food offering", "Temple ritual dative"),
+        "ನಿವೇದ್ಯಕ್ಕಂ": ("ನೈವೇದ್ಯಕ್ಕಾಗಿ", "For the sacred offering", "Dative noun"),
+        "ಸುಂಕಮಂ": ("ತೆರಿಗೆಯನ್ನು / ಸುಂಕವನ್ನು", "Customs duties and tolls", "Accusative fiscal term"),
+        "ಬಿಟ್ಟಾರ್": ("ಮನ್ನಾ ಮಾಡಿದರು / ಬಿಟ್ಟರು", "Remitted / exempted", "Past plural verb"),
+        "ಐನೂರ್ವರ್": ("ಐನೂರು ವ್ಯಾಪಾರಿಗಳ ಸಂಘ", "The Five Hundred merchant guild", "Ayyavole corporate guild"),
+        "ಅಯ್ಯಾವೊಳೆಯ": ("ಐಹೊಳೆ ವ್ಯಾಪಾರ ಸಂಘದ", "Of the Ayyavole guild", "Genitive guild name"),
+        "ಗೌಡ": ("ಗ್ರಾಮದ ಮುಖ್ಯಸ್ಥ (ಗೌಡ)", "Village headman (Gauda)", "Civic office"),
+        "ಪ್ರಜೆಗಳುಂ": ("ಸಮಸ್ತ ಪ್ರಜೆಗಳೂ", "All townspeople and citizens", "Collective noun"),
+        "ಸಭೆ": ("ಗ್ರಾಮ ಸಭೆ", "Civic assembly", "Administrative noun"),
+        "ಕೂಡಿದೊಳ್": ("ಒಟ್ಟಾಗಿ ಸೇರಿದಾಗ", "Having assembled together", "Locative participle"),
+        "ಮಗನ್": ("ಮಗನು", "Son of", "Kinship noun"),
+        "ಊರ": ("ಗ್ರಾಮದ / ಊರಿನ", "Of the village", "Genitive noun"),
+        "ನಾಡೊಳ್": ("ನಾಡಿನಲ್ಲಿ / ಪ್ರಾಂತ್ಯದಲ್ಲಿ", "In the province / realm", "Locative noun"),
+        "ಗಡಿ": ("ಸೀಮೆ / ಗಡಿ", "Boundary", "Territorial noun"),
+        "ಕಲ್ಯಾಣಿ": ("ಪವಿತ್ರ ಪುಷ್ಕರಣಿ / ಕೆರೆ", "Stepped temple water tank", "Civic architecture"),
+        "ಕೆರೆ": ("ನೀರಾವರಿ ಕೆರೆ", "Irrigation reservoir", "Hydraulic noun"),
+        "ತೋಟ": ("ತೋಟ / ಉದ್ಯಾನ", "Orchard / garden", "Agrarian noun"),
+        "ಪಟ್ಟಾಭಿಷೇಕದ": ("ಪಟ್ಟಾಭಿಷೇಕದ", "Of the royal coronation", "Genitive ceremony"),
+        "ವಿಜಯ": ("ವಿಜಯ", "Victory / triumph", "Noun"),
+        "ಸ್ತಂಭಮಂ": ("ವಿಜಯ ಸ್ತಂಭವನ್ನು", "The victory pillar", "Accusative monument"),
+        "ಕೀರ್ತಿ": ("ಶಾಶ್ವತ ಯಶಸ್ಸು / ಕೀರ್ತಿ", "Lasting fame / glory", "Noun"),
+        "ಚಿರಕಾಲಂ": ("ಯುಗಯುಗಾಂತರಗಳವರೆಗೆ", "For ages eternal", "Adverb"),
+        "ಶಿಷ್ಟಜನಪ್ರಿಯನ್": ("ಸಜ್ಜನರಿಗೆ ಪ್ರಿಯನಾದವನು", "Beloved of the virtuous", "Compound epithet"),
+        "ಕಷ್ಟಜನವರ್ಜಿತನ್": ("ದುಷ್ಟರಿಂದ ದೂರವಿರುವವನು", "Shunning the wicked", "Compound epithet"),
+        "ಕಲಿಯುಗವಿಪರೀತನ್": ("ಕಲಿಯುಗಕ್ಕೆ ವಿಪರೀತನಾದ ವೀರ", "A tempestuous force against the Kali age", "Compound epithet"),
+        "ಧರ್ಮಕಾರ್ಯ": ("ಧರ್ಮ ಕಾರ್ಯ", "Righteous undertaking", "Compound noun"),
+        "ರಕ್ಷಿಸಲ್ಪಡಲಿ": ("ಸದಾ ರಕ್ಷಿಸಲ್ಪಡಲಿ", "May it be protected forever", "Passive optative verb"),
+        "ಭಕ್ತಿಯಿಂದ": ("ಅಪಾರ ಭಕ್ತಿಯಿಂದ", "With deep devotion", "Instrumental noun"),
+        "ಭಕ್ತಿಯಿಂ": ("ಭಕ್ತಿಯಿಂದ", "With devotion", "Instrumental noun"),
+        "ಸಲೆ": ("ಸಮರ್ಪಕವಾಗಿ / ಪೂರ್ಣವಾಗಿ", "Fittingly / completely", "Archaic adverb"),
+        "ಧರ್ಮದಿಂ": ("ಧರ್ಮದಿಂದ / ನ್ಯಾಯದಿಂದ", "By righteousness", "Instrumental noun"),
+        "ಸುಖದಿಂ": ("ಶಾಂತಿ ಮತ್ತು ಸುಖದಿಂದ", "In peace and prosperity", "Instrumental noun"),
+        "ಕೊಂಡ": ("ಗೆದ್ದ / ಸ್ವಾಧೀನಪಡಿಸಿಕೊಂಡ", "Having conquered / taken", "Past participle"),
+        "ಕೊಂದೆನ್": ("ಸಂಹರಿಸಿದೆನು", "I vanquished / slew", "First-person past verb"),
+        "ಬೀಗಿದರ್": ("ಹೆಮ್ಮೆಯಿಂದ ಸಾರಿದರು", "Proclaimed triumphantly", "Past plural verb"),
+        "ಸಂದಪುದು": ("ಲಭಿಸುವುದು / ಪ್ರಾಪ್ತವಾಗುವುದು", "Shall accrue unto", "Future/predictive verb"),
+        "ಪಾಲಿಸಿದವರಿಗೆ": ("ಕಾಪಾಡಿದವರಿಗೆ", "Unto those who preserve", "Dative participle"),
+        "ಕ್ಷೇಮಕ್ಕಾಗಿ": ("ಕಲ್ಯಾಣಕ್ಕಾಗಿ / ಕ್ಷೇಮಕ್ಕಾಗಿ", "For the welfare of", "Dative noun"),
+        "ನೆರವೇರಿತು": ("ಪೂರ್ಣಗೊಂಡಿತು", "Was accomplished / fulfilled", "Past verb"),
     }
 
     # 2. Case Suffix Transformation Rules (Shabdamanidarpana Vibhakti Engine)
@@ -215,6 +271,17 @@ class HalegannadaMorphologicalTranslator:
         (r"([\u0C80-\u0CFF]+)ಟ್ಟನ್$", r"\1ಟ್ಟನು", "Past verb -ಟ್ಟನ್ -> -ಟ್ಟನು"),
         (r"([\u0C80-\u0CFF]+)ಗೆಯ್ದು$", r"\1 ಮಾಡಿ", "Conjunctive -ಗೆಯ್ದು -> -ಮಾಡಿ"),
         (r"([\u0C80-\u0CFF]+)ಗೆಯ್ಯುತ್ತಿರೆ$", r"\1 ಮಾಡುತ್ತಿರುವಾಗ", "Continuous -ಗೆಯ್ಯುತ್ತಿರೆ -> -ಮಾಡುತ್ತಿರುವಾಗ"),
+        # Conditional, Negative & Optative Suffixes
+        (r"([\u0C80-\u0CFF]+)ದೊಡೆ$", r"\1ದರೆ", "Conditional -ದೊಡೆ -> -ದರೆ"),
+        (r"([\u0C80-\u0CFF]+)ದಿದ್ದೊಡೆ$", r"\1ದಿದ್ದರೆ", "Conditional -ದಿದ್ದೊಡೆ -> -ದಿದ್ದರೆ"),
+        (r"([\u0C80-\u0CFF]+)ಕ್ಕಂ$", r"\1ಕ್ಕಾಗಿ", "Dative purposive -ಕ್ಕಂ -> -ಕ್ಕಾಗಿ"),
+        (r"([\u0C80-\u0CFF]+)ದೊಳಿಂದ$", r"\1ದಿಂದ", "Ablative -ದೊಳಿಂದ -> -ದಿಂದ"),
+        (r"([\u0C80-\u0CFF]+)ಗೆಯ್ದನ್$", r"\1 ಮಾಡಿದನು", "Past verb -ಗೆಯ್ದನ್ -> -ಮಾಡಿದನು"),
+        (r"([\u0C80-\u0CFF]+)ಡಿದನ್$", r"\1ಡಿದನು", "Past verb -ಡಿದನ್ -> -ಡಿದನು"),
+        (r"([\u0C80-\u0CFF]+)ಸಿದನ್$", r"\1ಸಿದನು", "Causative past -ಸಿದನ್ -> -ಸಿದನು"),
+        (r"([\u0C80-\u0CFF]+)ದೆಯುಂ$", r"\1ದೆಯೂ ಸಹ", "Concessive -ದೆಯುಂ -> -ದೆಯೂ ಸಹ"),
+        (r"([\u0C80-\u0CFF]+)ಯುಂ$", r"\1ಯೂ", "Inclusive -ಯುಂ -> -ಯೂ"),
+        (r"([\u0C80-\u0CFF]+)ದುದರ್ಕೆ$", r"\1ದುದಕ್ಕೆ", "Dative -ದುದರ್ಕೆ -> -ದುದಕ್ಕೆ"),
         (r"([\u0C80-\u0CFF]+)ಗೆಯ್ಯುತ್ತಮಿರೆ$", r"\1 ಮಾಡುತ್ತಿರುವಾಗ", "Continuous -ಗೆಯ್ಯುತ್ತಮಿರೆ -> -ಮಾಡುತ್ತಿರುವಾಗ"),
     ]
 
@@ -231,27 +298,79 @@ class HalegannadaMorphologicalTranslator:
             res = res.replace(old_ch, new_ch)
         return res
 
-    def translate_token_with_rule(self, token: str) -> Tuple[str, str, str]:
+    @staticmethod
+    def strip_markup(token: str) -> str:
+        """Strips punctuation, dandas, Leiden brackets, and combining underdots."""
+        if not token:
+            return ""
+        cleaned = re.sub(r"[\[\]\(\)\<\>\{\}†\u0323\u200c\u200d]", "", token)
+        return cleaned.strip(" ,.;:!?|।॥-—")
+
+    def decompose_compound(self, word: str) -> Optional[Tuple[str, str, str]]:
         """
-        Translates a single Halegannada word into Hosagannada and English along with the applied grammar rule.
-        Returns: (hosagannada_word, english_word, rule_description)
+        Greedy longest-match compound sandhi splitter for unseen Halegannada compounds
+        (e.g. ಧಾರಾಪೂರ್ವಕಂ, ಕಲಿಯುಗವಿಪರೀತನ್, ಮಹಾರಾಜಾಧಿರಾಜ).
+        Returns (modern_kannada, english, rule_label) if cleanly segmented into >= 2 lexicon parts.
         """
-        clean = token.strip(" ,.;:!?|।॥")
+        if len(word) < 6:
+            return None
+
+        n = len(word)
+        parts: List[Tuple[str, str]] = []
+        pos = 0
+        while pos < n:
+            matched_len = 0
+            matched_entry = None
+            for end in range(n, pos + 2, -1):
+                sub = word[pos:end]
+                if sub in self.LEXICON and (end - pos) < n:
+                    matched_len = end - pos
+                    matched_entry = self.LEXICON[sub]
+                    break
+                sub_norm = self.normalize_phonemes(sub)
+                if sub_norm in self.LEXICON and (end - pos) < n:
+                    matched_len = end - pos
+                    matched_entry = self.LEXICON[sub_norm]
+                    break
+            if matched_entry is None:
+                return None
+            parts.append((matched_entry[0], matched_entry[1]))
+            pos += matched_len
+
+        if len(parts) < 2:
+            return None
+
+        mod_k = " ".join(p[0].split(" / ")[0] for p in parts)
+        mod_e = " ".join(p[1].split(" / ")[0] for p in parts)
+        return mod_k, mod_e, f"Compound Sandhi Split ({len(parts)} morphemes)"
+
+    def translate_token_with_meta(self, token: str) -> Tuple[str, str, str, float]:
+        """
+        Translates a single Halegannada word into Hosagannada and English along with
+        the applied grammar rule and calibrated confidence score.
+        Returns: (hosagannada_word, english_word, rule_description, confidence)
+        """
+        clean = self.strip_markup(token)
         if not clean:
-            return token, token, "Identity punctuation"
+            return token, token, "Identity punctuation", 1.0
 
         # 1. Direct Lexical Lookup
         if clean in self.LEXICON:
             k_val, e_val, defn = self.LEXICON[clean]
-            return k_val, e_val, f"Direct Lexicon ({defn})"
+            return k_val, e_val, f"Direct Lexicon ({defn})", 0.98
 
-        # Check with normalized phonemes (e.g. ಱ -> ರ)
+        # Check with normalized phonemes (e.g. ಱ -> ರ, ೞ -> ಳ)
         norm = self.normalize_phonemes(clean)
         if norm in self.LEXICON:
             k_val, e_val, defn = self.LEXICON[norm]
-            return k_val, e_val, f"Phonetic Shift ({defn})"
+            return k_val, e_val, f"Phonetic Shift ({defn})", 0.94
 
-        # 2. Morphological Suffix Rule Engine
+        # 2. Compound Sandhi Decomposition (for unseen fused epigraph compounds)
+        compound = self.decompose_compound(clean)
+        if compound:
+            return compound[0], compound[1], compound[2], 0.86
+
+        # 3. Morphological Suffix Rule Engine
         for pat, repl, label in self.SUFFIX_RULES:
             m = re.search(pat, clean)
             if m:
@@ -259,11 +378,14 @@ class HalegannadaMorphologicalTranslator:
                 stem = m.group(1)
                 stem_norm = self.normalize_phonemes(stem)
 
-                mod_e_stem = stem
+                mod_e_stem = kannada_to_iast(stem)
+                stem_found = False
                 if stem in self.LEXICON:
                     mod_e_stem = self.LEXICON[stem][1]
+                    stem_found = True
                 elif stem_norm in self.LEXICON:
                     mod_e_stem = self.LEXICON[stem_norm][1]
+                    stem_found = True
 
                 if "Locative" in label:
                     eng = f"in {mod_e_stem}"
@@ -271,9 +393,17 @@ class HalegannadaMorphologicalTranslator:
                     eng = f"the {mod_e_stem}"
                 elif "Instrumental" in label:
                     eng = f"by/from {mod_e_stem}"
+                elif "Ablative" in label:
+                    eng = f"from {mod_e_stem}"
                 elif "Dative" in label:
                     eng = f"unto {mod_e_stem}"
-                elif "Past verb" in label:
+                elif "Conditional" in label:
+                    eng = f"if {mod_e_stem}"
+                elif "Concessive" in label:
+                    eng = f"even without {mod_e_stem}"
+                elif "Inclusive" in label:
+                    eng = f"also {mod_e_stem}"
+                elif "Past verb" in label or "Causative" in label:
                     eng = f"consecrated / {mod_e_stem}"
                 elif "Conjunctive" in label:
                     eng = f"having accomplished {mod_e_stem}"
@@ -281,28 +411,37 @@ class HalegannadaMorphologicalTranslator:
                     eng = f"while reigning over {mod_e_stem}"
                 else:
                     eng = mod_e_stem
-                return transformed, eng, label
+                return transformed, eng, label, (0.91 if stem_found else 0.80)
 
-        # 3. P-to-H Sound Shift for unseen noun roots
+        # 4. P-to-H Sound Shift for unseen noun roots
         if clean.startswith("ಪ") and len(clean) > 2:
             h_candidate = "ಹ" + clean[1:]
             if h_candidate in self.LEXICON:
-                return self.LEXICON[h_candidate][0], self.LEXICON[h_candidate][1], "Archaic P-to-H Consonantal Mutation"
+                return self.LEXICON[h_candidate][0], self.LEXICON[h_candidate][1], "Archaic P-to-H Consonantal Mutation", 0.84
 
-        return clean, clean, "Unmutated Root"
+        # Unseen root: keep Kannada text and provide clean IAST fallback instead of raw Kannada in English
+        return clean, kannada_to_iast(clean), "Unmutated Root (IAST transliterated)", 0.62
+
+    def translate_token_with_rule(self, token: str) -> Tuple[str, str, str]:
+        """
+        Translates a single Halegannada word into Hosagannada and English along with the applied grammar rule.
+        Returns: (hosagannada_word, english_word, rule_description)
+        """
+        k, e, rule, _ = self.translate_token_with_meta(token)
+        return k, e, rule
 
     def translate_token(self, token: str) -> Tuple[str, str]:
         """
         Translates a single Halegannada word into Hosagannada and English.
         Returns: (hosagannada_word, english_word)
         """
-        k, e, _ = self.translate_token_with_rule(token)
+        k, e, _, _ = self.translate_token_with_meta(token)
         return k, e
 
     def translate_sentence(self, sentence: str) -> Tuple[str, str, List[ArchaicGlossaryItem], List[WordAlignmentItem]]:
         """
         Translates a complete Halegannada epigraph line or sentence into Hosagannada and English.
-        Extracts verified archaic glossary items and bidirectional token alignment mappings.
+        Extracts verified archaic glossary items (with real ISO-15919 IAST) and bidirectional token alignments.
         """
         tokens = sentence.split()
         kannada_tokens: List[str] = []
@@ -312,8 +451,8 @@ class HalegannadaMorphologicalTranslator:
         seen_terms = set()
 
         for idx, token in enumerate(tokens):
-            clean_tok = token.strip(" ,.;:!?|।॥")
-            mod_k, mod_e, rule = self.translate_token_with_rule(token)
+            clean_tok = self.strip_markup(token)
+            mod_k, mod_e, rule, conf = self.translate_token_with_meta(token)
             kannada_tokens.append(mod_k)
             english_tokens.append(mod_e)
 
@@ -325,17 +464,18 @@ class HalegannadaMorphologicalTranslator:
                         modern_token=mod_k,
                         english_token=mod_e,
                         grammatical_rule=rule,
-                        confidence=0.98 if clean_tok in self.LEXICON else 0.92
+                        confidence=round(conf, 3),
                     )
                 )
 
-            # Record in glossary if recognized as archaic lexical root
-            if clean_tok in self.LEXICON and clean_tok not in seen_terms:
-                k_val, e_val, defn = self.LEXICON[clean_tok]
+            # Record in glossary if recognized as archaic lexical root (or normalized variant)
+            lex_key = clean_tok if clean_tok in self.LEXICON else self.normalize_phonemes(clean_tok)
+            if lex_key in self.LEXICON and clean_tok not in seen_terms:
+                k_val, e_val, defn = self.LEXICON[lex_key]
                 glossary_items.append(
                     ArchaicGlossaryItem(
                         term=clean_tok,
-                        iast=clean_tok,
+                        iast=kannada_to_iast(clean_tok),
                         modern_kannada_equivalent=k_val,
                         english_definition=f"{e_val} ({defn})",
                         grammatical_category=defn,
