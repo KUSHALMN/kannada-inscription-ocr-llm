@@ -75,6 +75,52 @@ class HistoricalGlyphPrototypeMatcher:
         except Exception as e:
             logger.debug("Could not build epigraph n-gram priors: %s", e)
 
+    @classmethod
+    def _normalize_canvas(cls, mask: np.ndarray, pad: int = 4) -> np.ndarray:
+        """
+        Crops tightly around active strokes and centers them inside a square TARGET_SIZE
+        canvas while preserving aspect ratio (prevents distorting narrow matras vs wide consonants).
+        """
+        tw, th = cls.TARGET_SIZE
+        ys, xs = np.where(mask > 0)
+        if xs.size == 0 or ys.size == 0:
+            return np.zeros((th, tw), dtype=np.uint8)
+
+        crop = mask[int(ys.min()):int(ys.max()) + 1, int(xs.min()):int(xs.max()) + 1]
+        ch, cw = crop.shape[:2]
+        inner_w = max(4, tw - 2 * pad)
+        inner_h = max(4, th - 2 * pad)
+        scale = min(inner_w / float(cw), inner_h / float(ch))
+        new_w = max(1, int(round(cw * scale)))
+        new_h = max(1, int(round(ch * scale)))
+
+        resized = cv2.resize(crop, (new_w, new_h), interpolation=cv2.INTER_AREA if scale < 1.0 else cv2.INTER_NEAREST)
+        canvas = np.zeros((th, tw), dtype=np.uint8)
+        off_y = (th - new_h) // 2
+        off_x = (tw - new_w) // 2
+        canvas[off_y:off_y + new_h, off_x:off_x + new_w] = resized
+        return canvas
+
+    @staticmethod
+    def _zoning_descriptor(mask: np.ndarray, grid: int = 4) -> np.ndarray:
+        """Computes L2-normalized 4x4 spatial stroke-density zoning vector."""
+        h, w = mask.shape[:2]
+        vec = np.zeros(grid * grid, dtype=np.float32)
+        cell_h = max(1, h // grid)
+        cell_w = max(1, w // grid)
+        active = (mask > 0).astype(np.float32)
+        idx = 0
+        for r in range(grid):
+            y1 = r * cell_h
+            y2 = h if r == grid - 1 else (r + 1) * cell_h
+            for c in range(grid):
+                x1 = c * cell_w
+                x2 = w if c == grid - 1 else (c + 1) * cell_w
+                vec[idx] = float(active[y1:y2, x1:x2].mean())
+                idx += 1
+        norm = float(np.linalg.norm(vec))
+        return vec / norm if norm > 1e-6 else vec
+
     def _load_prototypes(self):
         if not os.path.exists(self.glyphs_root):
             logger.info("Glyphs root directory '%s' not found", self.glyphs_root)
@@ -91,14 +137,15 @@ class HistoricalGlyphPrototypeMatcher:
                 char_info = self.CHAR_MAPPING.get(fname, ("ಅ", "a", "Epigraphical Glyph"))
                 img = cv2.imread(p, cv2.IMREAD_GRAYSCALE)
                 if img is not None:
-                    # Binarize and skeletonize prototype
+                    # Binarize and skeletonize prototype onto aspect-preserving centered canvas
                     _, bin_proto = cv2.threshold(img, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
                     skel_proto = CVStonePreprocessor.morphological_skeletonize(bin_proto)
-                    norm_skel = cv2.resize(skel_proto, self.TARGET_SIZE)
+                    norm_skel = self._normalize_canvas(skel_proto)
 
-                    # Precompute distance transform for Directed Chamfer sub-contour matching
-                    inv_skel = cv2.bitwise_not(norm_skel)
+                    # Precompute distance transform for Symmetric Chamfer sub-contour matching
+                    inv_skel = np.where(norm_skel > 0, 0, 255).astype(np.uint8)
                     dist_map = cv2.distanceTransform(inv_skel, cv2.DIST_L2, 3)
+                    zoning = self._zoning_descriptor(norm_skel)
 
                     self.prototypes[era_id].append({
                         "filename": fname,
@@ -107,11 +154,13 @@ class HistoricalGlyphPrototypeMatcher:
                         "description": char_info[2],
                         "gray": img,
                         "skeleton": norm_skel,
+                        "pts": norm_skel > 0,
                         "dist_map": dist_map,
+                        "zoning": zoning,
                     })
 
         total = sum(len(v) for v in self.prototypes.values())
-        logger.info("[+] Loaded %d canonical glyph prototypes with Chamfer distance maps across %d eras", total, len(self.prototypes))
+        logger.info("[+] Loaded %d canonical glyph prototypes with Chamfer+Zoning maps across %d eras", total, len(self.prototypes))
 
     def match_glyph_with_candidates(
         self,
@@ -123,9 +172,10 @@ class HistoricalGlyphPrototypeMatcher:
         """
         Matches an eroded or fractured character crop against reference prototypes:
         1. Multi-directional stroke bridging repairs chisel fractures.
-        2. Directed Chamfer Distance matches partial/chipped strokes against prototype skeletons.
-        3. Normalized correlation captures overall topology.
-        4. Epigraph N-Gram prior probabilistically resolves heavily effaced edge cases.
+        2. Aspect-ratio preserving centering avoids distorting narrow matras vs wide consonants.
+        3. Symmetric Chamfer Distance (outlier-clamped) matches partial/chipped strokes accurately.
+        4. Spatial 4x4 zoning cosine + normalized correlation capture overall glyph topology.
+        5. Epigraph N-Gram prior probabilistically resolves heavily effaced edge cases.
         Returns: (best_kannada, best_iast, best_confidence, [(kannada, iast, confidence), ...])
         """
         if glyph_crop is None or glyph_crop.size == 0:
@@ -155,9 +205,12 @@ class HistoricalGlyphPrototypeMatcher:
         if not candidate_protos:
             return ("ಅ", "a", 0.75, [("ಅ", "a", 0.75)])
 
-        norm_skel = cv2.resize(skel_crop, self.TARGET_SIZE)
+        norm_skel = self._normalize_canvas(skel_crop)
         q_pts = norm_skel > 0
         has_query_strokes = bool(np.any(q_pts))
+        q_inv = np.where(q_pts, 0, 255).astype(np.uint8)
+        q_dist_map = cv2.distanceTransform(q_inv, cv2.DIST_L2, 3) if has_query_strokes else None
+        q_zoning = self._zoning_descriptor(norm_skel)
 
         scored_candidates = []
         for proto in candidate_protos:
@@ -166,26 +219,40 @@ class HistoricalGlyphPrototypeMatcher:
             res = cv2.matchTemplate(norm_skel, proto_skel, cv2.TM_CCOEFF_NORMED)
             corr_score = max(0.0, float(res[0][0])) if res is not None else 0.0
 
-            # 2. Directed Chamfer Distance (Crucial for chipped/broken glyph fragments)
-            if has_query_strokes and "dist_map" in proto:
-                mean_dist = float(proto["dist_map"][q_pts].mean())
-                chamfer_sim = float(np.exp(-mean_dist / 3.2))
+            # 2. Symmetric Clamped Chamfer Distance (favors recall on chipped strokes while rejecting stray dots)
+            if has_query_strokes and q_dist_map is not None and "dist_map" in proto:
+                q_to_p = float(np.minimum(proto["dist_map"][q_pts], 12.0).mean())
+                p_pts = proto.get("pts")
+                if p_pts is not None and np.any(p_pts):
+                    p_to_q = float(np.minimum(q_dist_map[p_pts], 12.0).mean())
+                    sym_dist = (0.62 * q_to_p) + (0.38 * p_to_q)
+                else:
+                    sym_dist = q_to_p
+                chamfer_sim = float(np.exp(-sym_dist / 3.6))
             else:
                 chamfer_sim = corr_score
 
-            # 3. Epigraph N-Gram Language Model Prior
+            # 3. 4x4 Spatial Stroke-Density Zoning Cosine Similarity
+            p_zoning = proto.get("zoning")
+            zoning_sim = float(np.dot(q_zoning, p_zoning)) if p_zoning is not None else corr_score
+
+            # 4. Epigraph N-Gram Language Model Prior
             ngram_prob = 0.05
             if prev_char and prev_char in self.bigrams:
                 ngram_prob = self.bigrams[prev_char].get(proto["kannada_char"], 0.02)
 
-            # 4. Resilient Hybrid Score
-            # If the glyph is fractured, directed Chamfer ensures existing strokes match the prototype
-            composite_score = (0.45 * corr_score) + (0.45 * chamfer_sim) + (0.10 * ngram_prob)
+            # 5. Resilient Hybrid Score
+            composite_score = (
+                (0.28 * corr_score)
+                + (0.42 * chamfer_sim)
+                + (0.20 * zoning_sim)
+                + (0.10 * ngram_prob)
+            )
 
             if composite_score <= 0.12:
                 conf = max(0.0, round(float(composite_score), 3))
             else:
-                conf = min(0.99, round(0.52 + (float(composite_score) * 0.47), 3))
+                conf = min(0.99, round(0.50 + (float(composite_score) * 0.49), 3))
 
             scored_candidates.append((proto["kannada_char"], proto["iast"], conf, composite_score))
 
