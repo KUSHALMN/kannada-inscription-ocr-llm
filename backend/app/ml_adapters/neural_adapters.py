@@ -430,9 +430,8 @@ class NeuralScriptClassifier(ScriptClassifier):
                         calibrated_logits = mean_logits - self.neutral_prior[:len(mean_logits)]
                         probs = np.exp(calibrated_logits) / np.sum(np.exp(calibrated_logits))
 
-                # Calculate hint bias if researcher or metadata provides strong keywords
+                # Calculate Bayesian log-likelihood hint evidence if researcher or metadata provides keywords
                 hint_lower = hint.lower() if hint else ""
-                hint_bias = np.zeros_like(probs)
                 keyword_to_class = {
                     "ashok": "1_AshokScript",
                     "mauryan": "1_AshokScript",
@@ -494,20 +493,33 @@ class NeuralScriptClassifier(ScriptClassifier):
                     "hosagannada": "10_PresentKannada",
                 }
 
+                # Fuse visual evidence and metadata hints in Bayesian log-probability (logit) space
+                # instead of raw additive probability distortion, producing calibrated posteriors.
+                eps = 1e-6
+                log_prior = np.log(np.clip(probs, eps, 1.0))
+                log_likelihood = np.zeros_like(log_prior)
+
                 for kw, target_cls in keyword_to_class.items():
                     if kw in hint_lower and target_cls in self.class_names:
                         idx = self.class_names.index(target_cls)
-                        hint_bias[idx] += 1.50
+                        log_likelihood[idx] += 2.2
 
-                # Integrate visual fingerprint boost (high confidence visual evidence)
+                # Visual fingerprint match provides strong calibrated Bayesian evidence
                 if visual_match:
-                    v_cls, _ = visual_match
+                    v_cls, v_reason = visual_match
                     if v_cls in self.class_names:
                         v_idx = self.class_names.index(v_cls)
-                        hint_bias[v_idx] += 3.50
+                        if "dHash" in v_reason:
+                            log_likelihood[v_idx] += 4.6
+                        elif "RANSAC" in v_reason:
+                            log_likelihood[v_idx] += 4.2
+                        else:
+                            log_likelihood[v_idx] += 2.6
 
-                combined_probs = probs + hint_bias
-                combined_probs = combined_probs / np.sum(combined_probs)
+                posterior_logits = log_prior + log_likelihood
+                posterior_logits -= np.max(posterior_logits)  # Numerical stability
+                exp_logits = np.exp(posterior_logits)
+                combined_probs = exp_logits / np.sum(exp_logits)
 
                 top_idx = int(np.argmax(combined_probs))
                 raw_cls = self.class_names[top_idx]

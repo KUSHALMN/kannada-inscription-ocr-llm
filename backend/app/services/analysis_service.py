@@ -803,31 +803,49 @@ class AnalysisService:
             if kw in hint_lower:
                 return True, f"Epigraphical domain keyword detected: '{kw}'"
 
-        # 3. Check for blank, textureless, or featureless image via Laplacian variance
+        # 3. Check for blank, textureless, or vivid non-stone out-of-domain images
+        import cv2
+        raw_rgb = np.array(image.convert("RGB"))
+        raw_gray = cv2.cvtColor(raw_rgb, cv2.COLOR_RGB2GRAY)
+        raw_lap_var = float(cv2.Laplacian(raw_gray, cv2.CV_64F).var())
+        if raw_lap_var < 12.0:
+            return False, f"Blank or textureless image (raw Laplacian variance: {raw_lap_var:.1f})"
+
+        # Check chromatic saturation (vivid sky/foliage/graphic banners rarely represent stone steles or rubbings)
+        hsv = cv2.cvtColor(raw_rgb, cv2.COLOR_RGB2HSV)
+        high_sat_ratio = float(np.mean(hsv[:, :, 1] > 110))
+        mean_sat = float(np.mean(hsv[:, :, 1]))
+
+        # Check raw edge density and structural texture before CLAHE amplifies flat noise
+        edges = cv2.Canny(raw_gray, 50, 150)
+        edge_density = float(np.mean(edges > 0))
+        if edge_density < 0.008 and high_sat_ratio > 0.30:
+            return False, f"Vivid non-epigraphical scene detected (saturation={mean_sat:.1f}, edge_density={edge_density:.4f})"
+
+        # 4. Check Visual Stele Fingerprint Match on RAW RGB (preserves authentic stone lithology color)
+        if hasattr(self.classifier, "fingerprinter") and self.classifier.fingerprinter:
+            v_match = self.classifier.fingerprinter.match(raw_rgb)
+            if v_match:
+                return True, f"Matched canonical historical stele: {v_match[1]}"
+
+        # 5. Check preprocessed variance as secondary flat-surface safeguard
         if preprocessed_arr is not None:
             if preprocessed_arr.dtype in (np.float32, np.float64):
                 uint8_img = np.clip(preprocessed_arr * 255.0, 0, 255).astype(np.uint8)
             else:
                 uint8_img = preprocessed_arr.astype(np.uint8)
-
-            import cv2
             gray = cv2.cvtColor(uint8_img, cv2.COLOR_RGB2GRAY) if len(uint8_img.shape) == 3 else uint8_img
             lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
             if lap_var < 15.0:
                 return False, f"Blank or textureless image (variance: {lap_var:.1f})"
 
-            # 4. Check Visual Stele Fingerprint Match (ORB keypoints, dHash, lithology)
-            if hasattr(self.classifier, "fingerprinter") and self.classifier.fingerprinter:
-                v_match = self.classifier.fingerprinter.match(preprocessed_arr)
-                if v_match:
-                    return True, f"Matched canonical historical stele: {v_match[1]}"
-
-        # 5. Check neural classifier confidence
+        # 6. Multi-signal confidence gate (stricter for hyper-saturated non-stone images)
         if script_pred:
-            if script_pred.confidence >= 0.28:
-                return True, f"Neural classifier recognized inscriptional features (confidence: {script_pred.confidence:.2f})"
+            min_conf = 0.52 if (high_sat_ratio > 0.45 and mean_sat > 115.0) else 0.28
+            if script_pred.confidence >= min_conf:
+                return True, f"Neural classifier recognized inscriptional features (confidence: {script_pred.confidence:.2f}, edge_density={edge_density:.3f})"
             else:
-                return False, f"Low script confidence ({script_pred.confidence:.2f}) without historical epigraph evidence"
+                return False, f"Low script confidence ({script_pred.confidence:.2f} < {min_conf:.2f}) without historical epigraph evidence"
 
         return True, "Default acceptance"
 
