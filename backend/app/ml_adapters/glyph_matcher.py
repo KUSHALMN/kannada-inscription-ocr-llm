@@ -194,7 +194,8 @@ class HistoricalGlyphPrototypeMatcher:
         if h < 10 or w < 10:
             return ("?", "?", 0.0, [])
 
-        thresh_mode = cv2.THRESH_BINARY_INV if gray_crop.mean() > 127 else cv2.THRESH_BINARY
+        polarity = CVStonePreprocessor.detect_polarity(gray_crop)
+        thresh_mode = cv2.THRESH_BINARY_INV if polarity == "dark_on_light" else cv2.THRESH_BINARY
         _, bin_crop = cv2.threshold(gray_crop, 0, 255, thresh_mode + cv2.THRESH_OTSU)
 
         # Bridge hairline fractures across weathered stone grooves before thinning

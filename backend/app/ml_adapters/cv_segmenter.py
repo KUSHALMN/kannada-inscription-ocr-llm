@@ -57,6 +57,41 @@ class CVStonePreprocessor(Preprocessor):
         return (enhanced_rgb.astype(np.float32) / 255.0)
 
     @staticmethod
+    def detect_polarity(image: np.ndarray) -> str:
+        """
+        Detects whether an inscription image or glyph crop is:
+        - 'dark_on_light': natural carved relief / dark ink on lighter stone or paper
+        - 'light_on_dark': inverted inked rubbing (estampage / squeeze) with bright strokes on dark background
+        Uses outer-border luminance combined with median intensity for shadow resilience.
+        """
+        if image is None or image.size == 0:
+            return "dark_on_light"
+
+        if image.dtype in (np.float32, np.float64):
+            arr = np.clip(image * 255.0, 0, 255).astype(np.uint8)
+        else:
+            arr = image.astype(np.uint8)
+
+        if len(arr.shape) == 3:
+            gray = cv2.cvtColor(arr, cv2.COLOR_BGR2GRAY)
+        else:
+            gray = arr
+
+        h, w = gray.shape[:2]
+        if h >= 10 and w >= 10:
+            border_pixels = np.concatenate([
+                gray[0, :],
+                gray[-1, :],
+                gray[:, 0],
+                gray[:, -1],
+            ])
+            bg_est = 0.6 * float(np.median(border_pixels)) + 0.4 * float(np.median(gray))
+        else:
+            bg_est = float(np.median(gray))
+
+        return "dark_on_light" if bg_est >= 127.0 else "light_on_dark"
+
+    @staticmethod
     def normalize_illumination(gray: np.ndarray, sigma_ratio: float = 0.06) -> np.ndarray:
         """
         Removes uneven temple lighting, harsh oblique shadows, and moss staining
@@ -428,9 +463,9 @@ class CVStoneSegmenter(Segmenter):
             glyph_boxes: List[GlyphBox] = []
 
             if line_strip.size > 0 and strip_w > 12:
-                # Polarity-adaptive thresholding (handles both squeezes and natural relief carvings)
-                mean_val = float(np.mean(line_strip))
-                if mean_val > 127:
+                # Polarity-adaptive thresholding via shared detect_polarity() helper
+                polarity = CVStonePreprocessor.detect_polarity(line_strip)
+                if polarity == "dark_on_light":
                     # Light background, dark carved strokes
                     _, bin_strip = cv2.threshold(line_strip, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
                 else:
