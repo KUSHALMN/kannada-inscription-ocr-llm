@@ -137,3 +137,25 @@ def kannada_to_iast(text: str, word_final_schwa_drop: bool = False) -> str:
         i += 1
 
     return "".join(out)
+
+
+def iast_transliterate(
+    text: str,
+    strip_leiden: bool = True,
+    word_final_schwa_drop: bool = False,
+) -> str:
+    """
+    High-level convenience wrapper around kannada_to_iast().
+    Optionally strips Leiden epigraphical markup ([ ], ( ), < >, { }, combining underdot U+0323)
+    and normalizes redundant whitespace before returning clean ISO-15919 / IAST text.
+    """
+    import re
+    if not text:
+        return ""
+
+    prepared = text
+    if strip_leiden:
+        prepared = re.sub(r"[\[\]\(\)\<\>\{\}†\u0323]", "", prepared)
+    prepared = re.sub(r"\s+", " ", prepared).strip()
+    return kannada_to_iast(prepared, word_final_schwa_drop=word_final_schwa_drop)
+
