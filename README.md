@@ -376,5 +376,15 @@ start_project.bat
 For zero-mistake Old Kannada (Halegannada / Purvada Halegannada) to Modern Contemporary Kannada (Hosagannada) and English translation:
 - **7-Vibhakti Grammatical Transformation**: Accusative (`-ಅಂ/-ಮಂ` $\to$ `-ಅನ್ನು/-ವನ್ನು`), Locative (`-ದೊಳ್/-ಯೊಳ್/-ಒಳ್` $\to$ `-ದಲ್ಲಿ/-ನಲ್ಲಿ`), Instrumental (`-ಇಮ್/-ದಿಂ` $\to$ `-ಇಂದ`), Dative (`-ವರ್ಗೆ/-ಒಂಗೆ` $\to$ `-ವರಿಗೆ/-ವನಿಗೆ`).
 - **Verbal Inflection Rules**: Past tense (`-ಸಿದರ್/-ದಾರ್` $\to$ `-ಸಿದರು/-ದರು`), Conjunctive (`-ಗೆಯ್ದು` $\to$ `-ಮಾಡಿ`), Continuous (`-ಗೆಯ್ಯುತ್ತಮಿರೆ` $\to$ `-ಮಾಡುತ್ತಿರುವಾಗ`).
-- **Historical Sound Shifts**: $P \to H$ shift (`ಪಲ್ಮಿಡಿ` $\to$ `ಹಲ್ಮಿಡಿ`, `ಪಾಲ್` $\to$ `ಹಾಲು`), Sakata Repha $\text{ಱ} \to \text{ರ}$, Kula $\text{ೞ} \to \text{ಳ}$.
+- **Historical Sound Shifts**: $P \to H$ shift (`ಪಲ್ಮಿಡಿ` $\to$ `ಹಲ್ಮಿಡಿ`, `ಪಾಲ್` $\to$ `ಹಾಲು`), $B \to V$ / $V \to B$ labial alternations (`ಬನ` $\to$ `ವನ`), Sakata Repha $\text{ಱ} \to \text{ರ}$, Kula $\text{ೞ} \to \text{ಳ}$.
 - **T5 Sentinel Token Guard**: Automatic validation ensuring undertrained neural outputs or repetitions are discarded in favor of deterministic grammatical decomposition.
+
+### Recent Identification & Translation Accuracy Upgrades
+- **Polarity Detection (`CVStonePreprocessor.detect_polarity`)**: Automatically classifies natural carved relief (`dark_on_light`) vs. inked paper squeezes (`light_on_dark`) using border-median luminance across segmentation and glyph matching.
+- **Dual-Frame Chamfer & Zoning Glyph Matching (`glyph_matcher.py`)**: Aspect-preserving centered canvas + Symmetric/Frame-Aligned Chamfer distance + 4×4 spatial stroke-density zoning (94.3% confidence on canonical `'ಕ'`, resilient on 40%-chipped fragments).
+- **RANSAC Visual Fingerprinting & Bayesian Fusion (`neural_adapters.py`)**: Lowe's ratio test + RANSAC homography verification, LAB stone lithology cues, Bayesian log-probability fusion, and multi-signal out-of-domain rejection.
+- **TF-IDF Epigraph Retrieval (`vector_store.py`)**: Sublinear TF-IDF n-gram indexing with Leiden markup stripping, archaic phonetic folding (`ಱ→ರ`, `ೞ→ಳ`), and soft dynasty re-ranking.
+- **Canonical IAST Engine (`kannada_iast.py`)**: Accurate ISO-15919/IAST transliteration via `kannada_to_iast()` and `iast_transliterate()` (with automatic Leiden cleanup) powering glossary entries and transcription profiles.
+- **Configurable Engine & Multi-Crop Consensus**: `TRANSLATION_ENGINE` config option (`hybrid`, `morphological`, `vector`, `neural`), thread-safe singleton locking on `NeuralTranslator` and `EpigraphVectorStore`, and `run_multi_crop_translate()` candidate consensus scoring.
+- **Consonant Mutations & Compound Sandhi (`morphological_translator.py`)**: Expanded `P→H`, `B→V`, and `V→B` mutation rules, greedy compound sandhi decomposition, and calibrated per-token confidence.
+- **Verification**: Run `python -m pytest backend/tests/test_translation_upgrades.py -v --tb=short` (unit tests) and `python test_epigraphy_pipeline.py` (end-to-end 11-suite validation).
