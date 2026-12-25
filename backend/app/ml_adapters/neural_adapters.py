@@ -754,9 +754,25 @@ class NeuralTranslator(Translator):
         cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
         return cleaned
 
-    def translate(self, text: str, script: ScriptClassId, language: SourceLanguageId) -> TranslationResult:
+    def translate(
+        self,
+        text: str,
+        script: ScriptClassId,
+        language: SourceLanguageId,
+        engine: Optional[str] = None,
+    ) -> TranslationResult:
         raw_text = text.strip() if text else ""
         cleaned_text = self._normalize_query_text(raw_text) or raw_text
+
+        # Resolve active translation engine from explicit arg or global settings
+        if engine is None:
+            try:
+                from backend.app.config import settings
+                active_engine = getattr(settings, "TRANSLATION_ENGINE", "hybrid")
+            except Exception:
+                active_engine = "hybrid"
+        else:
+            active_engine = engine.strip().lower()
 
         def _get_glossary_and_alignments(txt: str):
             g_items = []
@@ -776,8 +792,26 @@ class NeuralTranslator(Translator):
 
         glossary_items, token_alignments = _get_glossary_and_alignments(cleaned_text)
 
+        # Fast-path: morphological-only mode (deterministic, zero neural/vector lookup)
+        if active_engine == "morphological" and self.morpho_translator and cleaned_text:
+            res = self.morpho_translator.translate_sentence(cleaned_text)
+            mod_k, mod_e = res[0], res[1]
+            morpho_glossary = res[2] if len(res) > 2 else glossary_items
+            morpho_aligns = res[3] if len(res) > 3 else token_alignments
+            if mod_k:
+                return TranslationResult(
+                    source_language=language,
+                    language_confidence=0.95,
+                    modern_kannada=mod_k,
+                    english_translation=mod_e,
+                    glossary=morpho_glossary,
+                    token_alignments=morpho_aligns,
+                    stylistic_notes="Engine='morphological': Shabdamanidarpana rule-based translation.",
+                    is_mock_data=False,
+                )
+
         # 1. Exact match in historical epigraph database (Leiden-normalized)
-        if cleaned_text in self.parallel_lookup:
+        if active_engine in ("hybrid", "vector") and cleaned_text in self.parallel_lookup:
             matched = self.parallel_lookup[cleaned_text]
             return TranslationResult(
                 source_language=language,
@@ -791,7 +825,7 @@ class NeuralTranslator(Translator):
             )
 
         # 1.5 Fast TF-IDF Vector Similarity Lookup with dynasty-aware reranking
-        if getattr(self, "vector_store", None):
+        if active_engine in ("hybrid", "vector") and getattr(self, "vector_store", None):
             try:
                 script_hint = script.value if isinstance(script, ScriptClassId) else str(script or "")
                 vec_matches = self.vector_store.search(
@@ -821,10 +855,11 @@ class NeuralTranslator(Translator):
 
         # 2. Multi-line or compound sentence matches (Hybrid Retrieval + Morphological for residual spans)
         found_matches = []
-        for k, matched in self.parallel_lookup.items():
-            if len(k) > 10 and k in cleaned_text:
-                pos = cleaned_text.find(k)
-                found_matches.append((pos, k, matched))
+        if active_engine in ("hybrid", "vector"):
+            for k, matched in self.parallel_lookup.items():
+                if len(k) > 10 and k in cleaned_text:
+                    pos = cleaned_text.find(k)
+                    found_matches.append((pos, k, matched))
 
         if found_matches:
             # Sort by longest match first to prioritize complete multi-line inscriptions over fragments
@@ -910,7 +945,7 @@ class NeuralTranslator(Translator):
                 )
 
         # 4. Generate translation via Neural Decoder (Gemma-2-2B / Llama) or Seq2Seq Model with LoRA
-        if self.model and self.tokenizer and cleaned_text:
+        if active_engine in ("hybrid", "neural") and self.model and self.tokenizer and cleaned_text:
             try:
                 if getattr(self, "is_causal", False):
                     prompt = (
@@ -1007,4 +1042,46 @@ class NeuralTranslator(Translator):
 
         # 6. Fallback to knowledge base
         return self.fallback.translate(text, script, language)
+
+    def run_multi_crop_translate(
+        self,
+        candidate_texts: List[str],
+        script: ScriptClassId = ScriptClassId.KADAMBA,
+        language: SourceLanguageId = SourceLanguageId.HALEGANNADA,
+        engine: Optional[str] = None,
+    ) -> TranslationResult:
+        """
+        Translates multiple OCR crop/reading candidates and selects the highest-scoring result
+        using a composite score combining translation confidence, recognized glossary richness,
+        and non-empty Kannada/English output quality.
+        """
+        cleaned_candidates = [c.strip() for c in (candidate_texts or []) if c and c.strip()]
+        if not cleaned_candidates:
+            return self.fallback.translate("", script, language)
+
+        # Deduplicate while preserving order
+        unique_candidates: List[str] = list(dict.fromkeys(cleaned_candidates))
+
+        best_result: Optional[TranslationResult] = None
+        best_score = -1.0
+
+        for cand in unique_candidates:
+            result = self.translate(cand, script, language, engine=engine)
+            kn_chars = sum(1 for ch in result.modern_kannada if "\u0C80" <= ch <= "\u0CFF")
+            glossary_bonus = min(0.15, len(result.glossary or []) * 0.03)
+            en_bonus = 0.05 if (result.english_translation and len(result.english_translation.strip()) >= 8) else 0.0
+            kn_bonus = 0.05 if kn_chars >= 4 else 0.0
+            score = float(result.language_confidence) + glossary_bonus + en_bonus + kn_bonus
+
+            if score > best_score:
+                best_score = score
+                best_result = result
+
+        assert best_result is not None
+        if len(unique_candidates) > 1:
+            note = best_result.stylistic_notes or ""
+            suffix = f" [Multi-crop consensus across {len(unique_candidates)} readings]"
+            if suffix not in note:
+                best_result.stylistic_notes = (note + suffix).strip()
+        return best_result
 
