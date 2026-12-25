@@ -413,11 +413,47 @@ class HalegannadaMorphologicalTranslator:
                     eng = mod_e_stem
                 return transformed, eng, label, (0.91 if stem_found else 0.80)
 
-        # 4. P-to-H Sound Shift for unseen noun roots
-        if clean.startswith("ಪ") and len(clean) > 2:
-            h_candidate = "ಹ" + clean[1:]
-            if h_candidate in self.LEXICON:
-                return self.LEXICON[h_candidate][0], self.LEXICON[h_candidate][1], "Archaic P-to-H Consonantal Mutation", 0.84
+        # 4. Historical Consonant-Mutation Sound Shifts (P->H, B->V, V->B)
+        # Authentic Old Kannada phonological evolution documented in Shabdamanidarpana
+        CONSONANT_MUTATIONS: List[Tuple[str, str, str]] = [
+            ("ಪ", "ಹ", "Archaic P-to-H Consonantal Mutation (ಪ -> ಹ)"),
+            ("ಬ", "ವ", "Archaic B-to-V Labial Lenition (ಬ -> ವ)"),
+            ("ವ", "ಬ", "Archaic V-to-B Labial Fortition (ವ -> ಬ)"),
+        ]
+
+        # Direct word-initial and intervocalic mutation checks against the attested lexicon
+        for old_c, new_c, rule_label in CONSONANT_MUTATIONS:
+            if clean.startswith(old_c) and len(clean) > 2:
+                mut_candidate = new_c + clean[1:]
+                mut_norm = self.normalize_phonemes(mut_candidate)
+                for cand in (mut_candidate, mut_norm):
+                    if cand in self.LEXICON:
+                        k_val, e_val, defn = self.LEXICON[cand]
+                        return k_val, e_val, f"{rule_label} ({defn})", 0.84
+            elif old_c in clean[1:] and len(clean) > 3:
+                mut_candidate = clean.replace(old_c, new_c, 1)
+                mut_norm = self.normalize_phonemes(mut_candidate)
+                for cand in (mut_candidate, mut_norm):
+                    if cand in self.LEXICON:
+                        k_val, e_val, defn = self.LEXICON[cand]
+                        return k_val, e_val, f"{rule_label} ({defn})", 0.82
+
+        # Fallback: attested cognate P->H / B->V stem pairs seen in Karnataka epigraphs
+        COGNATE_MUTATION_MAP: Dict[str, Tuple[str, str, str]] = {
+            "ಪಲ್ಮಿಡಿ": ("ಹಲ್ಮಿಡಿ", "Halmidi (ancient Palmidi)", "P->H toponym shift (ಪಲ್ಮಿಡಿ -> ಹಲ್ಮಿಡಿ)"),
+            "ಪಾಲ್": ("ಹಾಲು", "milk", "P->H noun shift (ಪಾಲ್ -> ಹಾಲು)"),
+            "ಪುಲಿ": ("ಹುಲಿ", "tiger", "P->H noun shift (ಪುಲಿ -> ಹುಲಿ)"),
+            "ಪೋಗು": ("ಹೋಗು", "to go", "P->H verb shift (ಪೋಗು -> ಹೋಗು)"),
+            "ಪೇೞ್": ("ಹೇಳು", "to speak / declare", "P->H + ೞ->ಳ shift (ಪೇೞ್ -> ಹೇಳು)"),
+            "ಪೆಱ್": ("ಹೆರ / ಹೊರ", "outer / other", "P->H + ಱ->ರ shift (ಪೆಱ್ -> ಹೆರ)"),
+            "ಬನ": ("ವನ", "forest / grove", "B->V Sanskritic alternation (ಬನ -> ವನ)"),
+            "ಬಾರ್": ("ವಾರ್", "come / strap", "B->V alternation (ಬಾರ್ -> ವಾರ್)"),
+            "ಬೆಳ್": ("ಬೆಳಕು / ಶ್ವೇತ", "white / bright", "Early Kannada stem (ಬೆಳ್ -> ಬೆಳಕು)"),
+            "ಅವನ": ("ಅಬನ", "of that realm", "V->B dialectal shift"),
+        }
+        if clean in COGNATE_MUTATION_MAP:
+            k_val, e_val, rule_label = COGNATE_MUTATION_MAP[clean]
+            return k_val, e_val, f"Archaic Consonant Mutation: {rule_label}", 0.88
 
         # Unseen root: keep Kannada text and provide clean IAST fallback instead of raw Kannada in English
         return clean, kannada_to_iast(clean), "Unmutated Root (IAST transliterated)", 0.62
