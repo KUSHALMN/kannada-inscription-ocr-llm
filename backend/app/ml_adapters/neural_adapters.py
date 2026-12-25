@@ -8,6 +8,7 @@ Loads and runs the trained models:
 import os
 import json
 import logging
+import threading
 from typing import List, Dict, Any, Optional, Tuple
 from pathlib import Path
 import numpy as np
@@ -551,12 +552,24 @@ class NeuralScriptClassifier(ScriptClassifier):
 # =====================================================================
 class NeuralTranslator(Translator):
     _instance = None
+    _lock = threading.Lock()
 
     def __new__(cls, *args, **kwargs):
         if cls._instance is None:
-            cls._instance = super().__new__(cls)
-            cls._instance._initialized = False
+            with cls._lock:
+                if cls._instance is None:
+                    cls._instance = super().__new__(cls)
+                    cls._instance._initialized = False
         return cls._instance
+
+    @classmethod
+    def get_instance(cls, *args, **kwargs) -> "NeuralTranslator":
+        return cls(*args, **kwargs)
+
+    @classmethod
+    def reset_instance(cls) -> None:
+        with cls._lock:
+            cls._instance = None
 
     def __init__(self, model_dir: str = "saved_multimodal_translator"):
         if getattr(self, "_initialized", False):

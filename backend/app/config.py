@@ -41,10 +41,20 @@ class Settings(BaseSettings):
     INFERENCE_DEVICE: str = "cpu"
     MOCK_INFERENCE: bool = False
     ADAPTER_MODE: str = "mock"  # "mock" or "local"
+    TRANSLATION_ENGINE: str = "hybrid"  # "hybrid", "morphological", "vector", or "neural"
     JOB_CONCURRENCY: int = 1    # Single-worker asyncio queue by default (GPU jobs must not run concurrently)
     JOB_TTL_SECONDS: int = 3600 # 1 hour in-memory retention before eviction
     RATE_LIMIT_ANALYZE_PER_MINUTE: int = 60  # Maximum analysis uploads allowed per minute per IP
     UPLOAD_RETENTION_DAYS: int = 7           # Automatic deletion retention period for raw uploads
+
+    @field_validator("TRANSLATION_ENGINE")
+    @classmethod
+    def validate_translation_engine(cls, v: str) -> str:
+        allowed = {"hybrid", "morphological", "vector", "neural"}
+        normalized = (v or "hybrid").strip().lower()
+        if normalized not in allowed:
+            raise ValueError(f"TRANSLATION_ENGINE must be one of {sorted(allowed)}, got '{v}'")
+        return normalized
 
 
     @field_validator("CORS_ORIGINS", mode="before")

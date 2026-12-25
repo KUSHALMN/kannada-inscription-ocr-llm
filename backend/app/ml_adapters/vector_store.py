@@ -8,6 +8,7 @@ import os
 import re
 import json
 import logging
+import threading
 from typing import List, Dict, Tuple, Optional, Any
 import numpy as np
 
@@ -22,12 +23,24 @@ class EpigraphVectorStore:
     """
 
     _instance = None
+    _lock = threading.Lock()
 
     def __new__(cls, *args, **kwargs):
         if cls._instance is None:
-            cls._instance = super().__new__(cls)
-            cls._instance._initialized = False
+            with cls._lock:
+                if cls._instance is None:
+                    cls._instance = super().__new__(cls)
+                    cls._instance._initialized = False
         return cls._instance
+
+    @classmethod
+    def get_instance(cls, *args, **kwargs) -> "EpigraphVectorStore":
+        return cls(*args, **kwargs)
+
+    @classmethod
+    def reset_instance(cls) -> None:
+        with cls._lock:
+            cls._instance = None
 
     def __init__(self, dataset_path: str = "data/halegannada_parallel_dataset.json", ngram_range: Tuple[int, int] = (2, 4)):
         if getattr(self, "_initialized", False):
